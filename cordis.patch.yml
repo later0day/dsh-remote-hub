@@ -1,0 +1,4 @@
+# Load after dsh-mcp-workspace: injection waits for its extension registry.
+- insert:
+    - id: remote-hub
+      name: dsh-remote-hub

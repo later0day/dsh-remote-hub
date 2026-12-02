@@ -1,0 +1,267 @@
+/** Outbound-WSS device admission, heartbeat leases and online registry. */
+import { randomBytes } from 'node:crypto'
+import type { Duplex } from 'node:stream'
+import type { IncomingMessage } from 'node:http'
+import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import { parseClientFrame, verifyHello, type ChallengeFrame, type HelloFrame, type ServerFrame } from './protocol.ts'
+import { RemoteHubStore } from './store.ts'
+import { PROTOCOL_VERSION, WS_SUBPROTOCOL, type DaemonFacts, type HostRecord, type HostView } from './types.ts'
+import type { ResolvedConfig } from './config.ts'
+
+export const CLOSE_SUPERSEDED = 4001
+export const CLOSE_HEARTBEAT_TIMEOUT = 4002
+export const CLOSE_REVOKED = 4003
+export const CLOSE_AUTH_FAILED = 4004
+export const CLOSE_PROTOCOL_MISMATCH = 4005
+
+interface Connection {
+  readonly ws: WebSocket
+  readonly host: HostRecord
+  readonly connectedAt: number
+  readonly remoteAddress?: string
+  lastHeartbeatAt: number
+  lastHeartbeatSeq: number
+  lastPongAt: number
+}
+
+export interface HubLogger {
+  info(message: string): void
+  warn(message: string): void
+}
+
+function rawText(data: RawData): string {
+  if (typeof data === 'string') return data
+  if (Buffer.isBuffer(data)) return data.toString('utf8')
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
+  return Buffer.concat(data).toString('utf8')
+}
+
+function factsOf(hello: HelloFrame): DaemonFacts {
+  return {
+    bootId: hello.bootId,
+    daemonVersion: hello.daemonVersion,
+    os: hello.os,
+    arch: hello.arch,
+    hostname: hello.hostname,
+    capabilities: hello.capabilities,
+  }
+}
+
+function remoteAddress(req: IncomingMessage): string | undefined {
+  const forwarded = req.headers['x-forwarded-for']
+  const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0]
+  return first?.trim() || req.socket.remoteAddress
+}
+
+export class RemoteHub {
+  private readonly wss: WebSocketServer
+  private readonly connections = new Map<string, Connection>()
+  private readonly leaseTimer: NodeJS.Timeout
+  private closed = false
+
+  constructor(
+    readonly store: RemoteHubStore,
+    readonly config: ResolvedConfig,
+    private readonly logger: HubLogger,
+  ) {
+    this.wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: config.maxPayloadBytes,
+      perMessageDeflate: false,
+      handleProtocols: protocols => protocols.has(WS_SUBPROTOCOL) ? WS_SUBPROTOCOL : false,
+    })
+    const sweepMs = Math.max(500, Math.min(config.heartbeatIntervalSeconds * 1000, 5_000))
+    this.leaseTimer = setInterval(() => { this.sweepLeases() }, sweepMs)
+    this.leaseTimer.unref()
+  }
+
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (this.closed) { socket.destroy(); return }
+    const requested = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(value => value.trim())
+    if (!requested.includes(WS_SUBPROTOCOL)) {
+      const body = 'required WebSocket subprotocol is missing'
+      socket.end(`HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nSec-WebSocket-Protocol: ${WS_SUBPROTOCOL}\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
+      return
+    }
+    this.wss.handleUpgrade(req, socket, head, ws => { this.beginAdmission(ws, req) })
+  }
+
+  listHosts(): readonly HostView[] {
+    return this.store.listHosts()
+      .map(host => this.view(host))
+      .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
+  }
+
+  getHost(id: string): HostView | undefined {
+    const host = this.store.getHost(id)
+    return host === undefined ? undefined : this.view(host)
+  }
+
+  revokeHost(id: string, reason?: string): HostView {
+    const host = this.store.revokeHost(id, reason)
+    const live = this.connections.get(id)
+    if (live !== undefined) {
+      this.send(live.ws, { type: 'error', code: 'revoked', message: 'device authorization was revoked' })
+      live.ws.close(CLOSE_REVOKED, 'revoked')
+    }
+    return this.view(host)
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    clearInterval(this.leaseTimer)
+    for (const connection of this.connections.values()) connection.ws.close(1001, 'server shutdown')
+    this.connections.clear()
+    this.wss.close()
+  }
+
+  private beginAdmission(ws: WebSocket, req: IncomingMessage): void {
+    const challenge: ChallengeFrame = {
+      type: 'challenge', protocol: PROTOCOL_VERSION,
+      challenge: randomBytes(32).toString('base64url'),
+      serverTime: new Date().toISOString(),
+    }
+    const deadline = setTimeout(() => {
+      this.send(ws, { type: 'error', code: 'hello-timeout', message: 'device hello did not arrive in time' })
+      ws.close(CLOSE_AUTH_FAILED, 'hello timeout')
+    }, this.config.helloTimeoutSeconds * 1000)
+    deadline.unref()
+
+    const fail = (code: number, reason: string, detail: string): void => {
+      clearTimeout(deadline)
+      this.send(ws, { type: 'error', code: reason, message: detail })
+      ws.close(code, reason)
+    }
+    const onError = (error: Error): void => { this.logger.warn(`remote-hub WebSocket error before admission: ${error.message}`) }
+    ws.on('error', onError)
+    ws.once('message', data => {
+      clearTimeout(deadline)
+      let hello: HelloFrame
+      try {
+        const frame = parseClientFrame(rawText(data))
+        if (frame.type !== 'hello') throw new Error('first frame must be hello')
+        hello = frame
+      } catch (error) {
+        fail(CLOSE_AUTH_FAILED, 'malformed-hello', error instanceof Error ? error.message : String(error))
+        return
+      }
+      if (!verifyHello(challenge.challenge, hello)) {
+        fail(CLOSE_AUTH_FAILED, 'invalid-signature', 'device challenge signature is invalid')
+        return
+      }
+      try {
+        const host = hello.enrollmentToken === undefined
+          ? this.store.activateHost(hello.deviceId as string, hello.publicKeyPem, factsOf(hello))
+          : this.store.registerHost(hello.enrollmentToken, hello.publicKeyPem, factsOf(hello))
+        this.admit(ws, host, remoteAddress(req), onError)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const revoked = /revoked/u.test(message)
+        fail(revoked ? CLOSE_REVOKED : CLOSE_AUTH_FAILED, revoked ? 'revoked' : 'authentication-failed', message)
+      }
+    })
+    this.send(ws, challenge)
+  }
+
+  private admit(ws: WebSocket, host: HostRecord, address: string | undefined, admissionError: (error: Error) => void): void {
+    const prior = this.connections.get(host.id)
+    if (prior !== undefined && prior.ws !== ws) {
+      this.send(prior.ws, { type: 'error', code: 'superseded', message: 'a newer connection owns this device' })
+      prior.ws.close(CLOSE_SUPERSEDED, 'superseded')
+    }
+    const now = Date.now()
+    const connection: Connection = {
+      ws, host, connectedAt: now,
+      ...(address === undefined ? {} : { remoteAddress: address }),
+      lastHeartbeatAt: now, lastHeartbeatSeq: 0, lastPongAt: now,
+    }
+    this.connections.set(host.id, connection)
+    ws.off('error', admissionError)
+    ws.on('error', error => { this.logger.warn(`remote-hub ${host.id} WebSocket error: ${error.message}`) })
+    ws.on('pong', () => { connection.lastPongAt = Date.now() })
+    ws.on('message', data => { this.handleFrame(connection, rawText(data)) })
+    ws.once('close', () => {
+      if (this.connections.get(host.id) === connection) this.connections.delete(host.id)
+    })
+    this.send(ws, {
+      type: 'welcome', protocol: PROTOCOL_VERSION,
+      deviceId: host.id, generation: host.connectionGeneration,
+      heartbeatIntervalMs: this.config.heartbeatIntervalSeconds * 1000,
+      leaseMs: this.config.leaseSeconds * 1000,
+      serverTime: new Date().toISOString(),
+    })
+    this.logger.info(`remote-hub host ${host.id} (${host.label}) online generation=${String(host.connectionGeneration)}`)
+  }
+
+  private handleFrame(connection: Connection, text: string): void {
+    let frame
+    try { frame = parseClientFrame(text) }
+    catch (error) {
+      this.send(connection.ws, { type: 'error', code: 'malformed-frame', message: error instanceof Error ? error.message : String(error) })
+      connection.ws.close(CLOSE_AUTH_FAILED, 'malformed frame')
+      return
+    }
+    if (frame.type === 'heartbeat') {
+      if (frame.generation !== connection.host.connectionGeneration || frame.bootId !== connection.host.bootId) {
+        connection.ws.close(CLOSE_SUPERSEDED, 'stale generation')
+        return
+      }
+      if (frame.seq <= connection.lastHeartbeatSeq) {
+        // Cumulative ACK makes a retried heartbeat harmless.
+        this.send(connection.ws, { type: 'heartbeat-ack', generation: frame.generation, seq: connection.lastHeartbeatSeq, serverTime: new Date().toISOString() })
+        return
+      }
+      connection.lastHeartbeatSeq = frame.seq
+      connection.lastHeartbeatAt = Date.now()
+      this.send(connection.ws, { type: 'heartbeat-ack', generation: frame.generation, seq: frame.seq, serverTime: new Date().toISOString() })
+      return
+    }
+    if (frame.type === 'pong') {
+      connection.lastPongAt = Date.now()
+      return
+    }
+    connection.ws.close(CLOSE_AUTH_FAILED, 'hello after admission')
+  }
+
+  private sweepLeases(): void {
+    const now = Date.now()
+    for (const connection of this.connections.values()) {
+      if (now - connection.lastHeartbeatAt > this.config.leaseSeconds * 1000) {
+        // Lease state is authoritative even when the stopped/unreachable peer
+        // cannot complete a WebSocket close handshake.
+        if (this.connections.get(connection.host.id) === connection) this.connections.delete(connection.host.id)
+        this.send(connection.ws, { type: 'error', code: 'heartbeat-timeout', message: 'heartbeat lease expired' })
+        connection.ws.close(CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat timeout')
+        const force = setTimeout(() => { if (connection.ws.readyState !== WebSocket.CLOSED) connection.ws.terminate() }, 1_000)
+        force.unref()
+        continue
+      }
+      if (connection.ws.readyState === WebSocket.OPEN) connection.ws.ping()
+    }
+  }
+
+  private view(host: HostRecord): HostView {
+    const connection = this.connections.get(host.id)
+    const state = host.revokedAt !== undefined ? 'revoked' : connection === undefined ? 'offline' : 'online'
+    return {
+      id: host.id, label: host.label, state,
+      generation: host.connectionGeneration,
+      createdAt: host.createdAt, updatedAt: host.updatedAt,
+      ...(connection === undefined ? {} : {
+        connectedAt: new Date(connection.connectedAt).toISOString(),
+        lastHeartbeatAt: new Date(connection.lastHeartbeatAt).toISOString(),
+        ...(connection.remoteAddress === undefined ? {} : { remoteAddress: connection.remoteAddress }),
+      }),
+      bootId: host.bootId, daemonVersion: host.daemonVersion,
+      os: host.os, arch: host.arch, hostname: host.hostname,
+      capabilities: host.capabilities,
+      ...(host.revokedAt === undefined ? {} : { revokedAt: host.revokedAt }),
+      ...(host.revokedReason === undefined ? {} : { revokedReason: host.revokedReason }),
+    }
+  }
+
+  private send(ws: WebSocket, frame: ServerFrame): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame))
+  }
+}
