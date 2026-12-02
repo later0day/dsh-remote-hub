@@ -73,6 +73,29 @@ export function registerHubTools(
       inputSchema: z.object({ hostId: z.string(), reason: z.string().max(300).optional() }),
       handler: async args => ({ host: hub.revokeHost(String(args.hostId), args.reason === undefined ? undefined : String(args.reason)) }),
     }),
+    registry.registerPlatformTool({
+      name: 'remote_exec',
+      description: 'Execute a shell command on an enrolled, online remote host and return stdout/stderr/exitCode. '
+        + 'The command runs with default shell; environment and cwd inherit from the daemon process. '
+        + 'Output truncated at 16 MiB per stream. Max runtime 60s unless deadlineMs is set.',
+      inputSchema: z.object({
+        hostId: z.string(),
+        command: z.string().min(1),
+        cwd: z.string().optional(),
+        deadlineMs: z.number().int().min(1000).max(300_000).optional(),
+      }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const cwd = args.cwd === undefined ? undefined : String(args.cwd)
+        const deadlineMs = args.deadlineMs === undefined ? undefined : Number(args.deadlineMs)
+        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        try {
+          return await hub.exec(hostId, String(args.command), { cwd, deadlineMs, timeout: 90 })
+        } catch (error) {
+          throw new Error(`host ${hostId} exec failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    }),
   ]
   return () => { for (const dispose of disposers.reverse()) dispose() }
 }

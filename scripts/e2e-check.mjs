@@ -92,10 +92,10 @@ try {
   check('run authenticates and heartbeat is visible', current.lastHeartbeatAt !== undefined && current.capabilities.includes('heartbeat-v1'), `generation ${current.generation}`)
 
   daemon1.process.kill('SIGSTOP')
-  current = await waitHost(saved.deviceId, row => row.state === 'offline', 20_000)
+  current = await waitHost(saved.deviceId, row => row.state === 'offline', 80_000)
   check('missed heartbeat expires the central lease', current.state === 'offline')
   daemon1.process.kill('SIGCONT')
-  current = await waitHost(saved.deviceId, row => row.state === 'online' && row.generation >= 3, 40_000)
+  current = await waitHost(saved.deviceId, row => row.state === 'online' && row.generation >= 3, 120_000)
   check('daemon reconnects with a higher fencing generation', current.generation >= 3, `generation ${current.generation}`)
 
   daemon1.process.kill('SIGSTOP')

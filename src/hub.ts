@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { parseClientFrame, verifyHello, type ChallengeFrame, type HelloFrame, type ServerFrame } from './protocol.ts'
+import { OperationRouter } from './operations.ts'
 import { RemoteHubStore } from './store.ts'
 import { PROTOCOL_VERSION, WS_SUBPROTOCOL, type DaemonFacts, type HostRecord, type HostView } from './types.ts'
 import type { ResolvedConfig } from './config.ts'
@@ -17,6 +18,7 @@ export const CLOSE_PROTOCOL_MISMATCH = 4005
 interface Connection {
   readonly ws: WebSocket
   readonly host: HostRecord
+  readonly router: OperationRouter
   readonly connectedAt: number
   readonly remoteAddress?: string
   lastHeartbeatAt: number
@@ -107,6 +109,13 @@ export class RemoteHub {
     return this.view(host)
   }
 
+  /** Execute a command on a connected host and return stdout/stderr. */
+  exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number } = {}): Promise<unknown> {
+    const live = this.connections.get(hostId)
+    if (live === undefined) throw new Error(`host ${hostId} is not connected`)
+    return live.router.sendExec(live.ws, command, options, options.timeout ?? 60)
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
@@ -140,7 +149,7 @@ export class RemoteHub {
       let hello: HelloFrame
       try {
         const frame = parseClientFrame(rawText(data))
-        if (frame.type !== 'hello') throw new Error('first frame must be hello')
+        if (frame === undefined || frame.type !== 'hello') throw new Error('first frame must be hello')
         hello = frame
       } catch (error) {
         fail(CLOSE_AUTH_FAILED, 'malformed-hello', error instanceof Error ? error.message : String(error))
@@ -172,7 +181,7 @@ export class RemoteHub {
     }
     const now = Date.now()
     const connection: Connection = {
-      ws, host, connectedAt: now,
+      ws, host, router: new OperationRouter(), connectedAt: now,
       ...(address === undefined ? {} : { remoteAddress: address }),
       lastHeartbeatAt: now, lastHeartbeatSeq: 0, lastPongAt: now,
     }
@@ -180,7 +189,14 @@ export class RemoteHub {
     ws.off('error', admissionError)
     ws.on('error', error => { this.logger.warn(`remote-hub ${host.id} WebSocket error: ${error.message}`) })
     ws.on('pong', () => { connection.lastPongAt = Date.now() })
-    ws.on('message', data => { this.handleFrame(connection, rawText(data)) })
+    ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (isBinary) {
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
+        connection.router.acceptBinary(buf)
+        return
+      }
+      this.handleFrame(connection, rawText(data))
+    })
     ws.once('close', () => {
       if (this.connections.get(host.id) === connection) this.connections.delete(host.id)
     })
@@ -198,8 +214,17 @@ export class RemoteHub {
     let frame
     try { frame = parseClientFrame(text) }
     catch (error) {
-      this.send(connection.ws, { type: 'error', code: 'malformed-frame', message: error instanceof Error ? error.message : String(error) })
-      connection.ws.close(CLOSE_AUTH_FAILED, 'malformed frame')
+      if (error instanceof Error && /JSON|not an object/u.test(error.message)) {
+        this.send(connection.ws, { type: 'error', code: 'malformed-frame', message: error.message })
+        connection.ws.close(CLOSE_AUTH_FAILED, 'malformed frame')
+        return
+      }
+      // Phase-2 unknown frame — let the operation router decide
+      try { connection.router.acceptText(Buffer.from(text, 'utf8')) } catch { /* ignore */ }
+      return
+    }
+    if (frame === undefined) {
+      try { connection.router.acceptText(Buffer.from(text, 'utf8')) } catch { /* ignore */ }
       return
     }
     if (frame.type === 'heartbeat') {
@@ -221,7 +246,7 @@ export class RemoteHub {
       connection.lastPongAt = Date.now()
       return
     }
-    connection.ws.close(CLOSE_AUTH_FAILED, 'hello after admission')
+    connection.ws.close(CLOSE_AUTH_FAILED, 'unknown frame after admission')
   }
 
   private sweepLeases(): void {
