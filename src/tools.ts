@@ -2,7 +2,22 @@
 import { z } from 'zod'
 import type { McpWorkspaceExtensionRegistry } from 'dsh-mcp-workspace'
 import type { ResolvedConfig } from './config.ts'
+import { underRoot } from './config.ts'
 import type { RemoteHub } from './hub.ts'
+
+/** Shared dispatch guard: the host must exist, be online, and the path rooted. */
+function guard(hub: RemoteHub, config: ResolvedConfig, hostId: string, ...paths: string[]): void {
+  if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+  if (config.remoteRoots.length === 0) {
+    throw new Error('remote file/exec tools are disabled: configure remoteRoots on the remote-hub plugin')
+  }
+  for (const path of paths) {
+    if (!path.startsWith('/')) throw new Error(`path must be absolute: ${path}`)
+    if (!underRoot(config.remoteRoots, path)) {
+      throw new Error(`path must resolve under one of: ${config.remoteRoots.join(', ')}`)
+    }
+  }
+}
 
 export function registerHubTools(
   registry: McpWorkspaceExtensionRegistry,
@@ -76,8 +91,8 @@ export function registerHubTools(
     registry.registerPlatformTool({
       name: 'remote_exec',
       description: 'Execute a shell command on an enrolled, online remote host and return stdout/stderr/exitCode. '
-        + 'The command runs with default shell; environment and cwd inherit from the daemon process. '
-        + 'Output truncated at 16 MiB per stream. Max runtime 60s unless deadlineMs is set.',
+        + 'cwd (when given) must be absolute and under the configured remoteRoots. '
+        + 'Output truncated at 16 MiB per stream. Max runtime bounded by execTimeoutSeconds.',
       inputSchema: z.object({
         hostId: z.string(),
         command: z.string().min(1),
@@ -88,11 +103,61 @@ export function registerHubTools(
         const hostId = String(args.hostId)
         const cwd = args.cwd === undefined ? undefined : String(args.cwd)
         const deadlineMs = args.deadlineMs === undefined ? undefined : Number(args.deadlineMs)
-        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        guard(hub, config, hostId, ...(cwd === undefined ? [] : [cwd]))
         try {
-          return await hub.exec(hostId, String(args.command), { cwd, deadlineMs, timeout: 90 })
+          return await hub.exec(hostId, String(args.command), { cwd, deadlineMs })
         } catch (error) {
           throw new Error(`host ${hostId} exec failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    }),
+    registry.registerPlatformTool({
+      name: 'remote_read_file',
+      description: 'Read a remote file as base64 content. The path must be absolute and under the configured '
+        + 'remoteRoots. Use offset/maxBytes for paging; size returns the bytes delivered.',
+      inputSchema: z.object({
+        hostId: z.string(),
+        path: z.string().min(1),
+        offset: z.number().int().min(0).optional(),
+        maxBytes: z.number().int().min(1).max(16 * 1024 * 1024).optional(),
+      }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const path = String(args.path)
+        const offset = args.offset === undefined ? undefined : Number(args.offset)
+        const maxBytes = args.maxBytes === undefined ? undefined : Number(args.maxBytes)
+        guard(hub, config, hostId, path)
+        try {
+          return await hub.readFile(hostId, path, { offset, maxBytes })
+        } catch (error) {
+          throw new Error(`host ${hostId} file read failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    }),
+    registry.registerPlatformTool({
+      name: 'remote_write_file',
+      description: 'Write a remote file atomically (temp + rename) with a returned sha256. The path must be absolute '
+        + 'and under the configured remoteRoots. content is base64-encoded bytes.',
+      inputSchema: z.object({
+        hostId: z.string(),
+        path: z.string().min(1),
+        content: z.string().min(1).describe('base64-encoded file content'),
+        mode: z.number().int().min(0o400).max(0o777).optional(),
+      }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const path = String(args.path)
+        const mode = args.mode === undefined ? undefined : Number(args.mode)
+        let content: Buffer
+        try { content = Buffer.from(String(args.content), 'base64') }
+        catch { throw new Error('content must be valid base64') }
+        if (content.byteLength === 0) throw new Error('content decodes to zero bytes; refusing an empty write')
+        if (content.byteLength > 16 * 1024 * 1024) throw new Error('content exceeds the 16 MiB limit')
+        guard(hub, config, hostId, path)
+        try {
+          return await hub.writeFile(hostId, path, content, { mode })
+        } catch (error) {
+          throw new Error(`host ${hostId} file write failed: ${error instanceof Error ? error.message : String(error)}`)
         }
       },
     }),

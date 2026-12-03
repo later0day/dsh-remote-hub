@@ -10,6 +10,15 @@ export interface Config {
   heartbeatIntervalSeconds: number
   leaseSeconds: number
   maxPayloadBytes: number
+  /**
+   * Remote absolute directory roots the hub may dispatch into. An empty list
+   * disables exec and file tools entirely; every cwd and file path must resolve
+   * (lexically, before dispatch) under one of these roots. The daemon still
+   * runs as its own OS user, so this is a routing constraint, not a sandbox.
+   */
+  remoteRoots: string[]
+  /** Refuse exec/file operations when a host is not online. */
+  execTimeoutSeconds: number
 }
 
 export const Config = z.object({
@@ -21,6 +30,8 @@ export const Config = z.object({
   heartbeatIntervalSeconds: z.natural().min(1).default(15),
   leaseSeconds: z.natural().min(3).default(60),
   maxPayloadBytes: z.natural().min(1024).default(1024 * 1024),
+  remoteRoots: z.array(z.string()).default([]),
+  execTimeoutSeconds: z.natural().min(5).default(90),
 })
 
 export interface ResolvedConfig extends Config {
@@ -30,4 +41,17 @@ export interface ResolvedConfig extends Config {
   heartbeatIntervalSeconds: number
   leaseSeconds: number
   maxPayloadBytes: number
+  remoteRoots: string[]
+  execTimeoutSeconds: number
+}
+
+/** Lexical POSIX containment used before dispatch; the daemon canonicalizes on the remote side. */
+export function underRoot(roots: readonly string[], path: string): boolean {
+  if (roots.length === 0) return false
+  if (!path.startsWith('/')) return false
+  const target = path.replace(/\/+$/u, '')
+  return roots.some(root => {
+    const base = root.replace(/\/+$/u, '')
+    return target === base || target.startsWith(`${base}/`)
+  })
 }

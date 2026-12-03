@@ -113,7 +113,21 @@ export class RemoteHub {
   exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
-    return live.router.sendExec(live.ws, command, options, options.timeout ?? 60)
+    return live.router.sendExec(live.ws, command, options, options.timeout ?? this.config.execTimeoutSeconds)
+  }
+
+  /** Read a remote file under the configured roots; returns base64 content. */
+  readFile(hostId: string, path: string, options: { offset?: number; maxBytes?: number; timeout?: number } = {}): Promise<unknown> {
+    const live = this.connections.get(hostId)
+    if (live === undefined) throw new Error(`host ${hostId} is not connected`)
+    return live.router.sendFileRead(live.ws, path, options, options.timeout ?? this.config.execTimeoutSeconds)
+  }
+
+  /** Write a remote file under the configured roots via atomic temp+rename. */
+  writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number } = {}): Promise<unknown> {
+    const live = this.connections.get(hostId)
+    if (live === undefined) throw new Error(`host ${hostId} is not connected`)
+    return live.router.sendFileWrite(live.ws, path, content, options, options.timeout ?? this.config.execTimeoutSeconds)
   }
 
   close(): void {
