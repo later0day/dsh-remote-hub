@@ -11,11 +11,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { McpWorkspaceExtensionRegistry } from 'dsh-mcp-workspace'
 import { Config, type ResolvedConfig } from './config.ts'
 import { RemoteHub, type HubLogger } from './hub.ts'
+import { RemoteProjectRegistry, defaultRemoteProjectStorePath } from './remoteProjects.ts'
 import { RemoteHubStore, defaultHubStorePath } from './store.ts'
 import { registerHubTools } from './tools.ts'
 
 export { Config } from './config.ts'
 export { RemoteHub } from './hub.ts'
+export { RemoteProjectRegistry } from './remoteProjects.ts'
 export type { HostView, EnrollmentView } from './types.ts'
 
 export const name = 'dsh-remote-hub'
@@ -66,13 +68,15 @@ export function apply(ctx: PluginContext, config: Config): void {
 
   ctx.effect(() => ctx.provide('remoteHub', hub), 'remote-hub: service')
   ctx.effect(() => () => { hub.close() }, 'remote-hub: lifecycle')
+  const registry = new RemoteProjectRegistry(hub, resolved, resolved.remoteProjectStorePath ?? defaultRemoteProjectStorePath(), message => rawLogger.info(message))
+  ctx.effect(() => ctx.provide('mcpRemoteProjects', registry.service()), 'remote-hub: remote projects service')
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: resolved.routePath,
     auth: 'anonymous',
     handler: (req, socket, head) => { hub.handleUpgrade(req, socket, head) },
   }), `remote-hub: ${resolved.routePath}`)
   ctx.effect(
-    () => registerHubTools(ctx.mcpWorkspaceExtensions, hub, resolved),
+    () => registerHubTools(ctx.mcpWorkspaceExtensions, hub, resolved, registry),
     'remote-hub: MCP platform tools',
   )
   rawLogger.info(`remote-hub listening at ${resolved.routePath}`)

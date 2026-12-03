@@ -4,6 +4,7 @@ import type { McpWorkspaceExtensionRegistry } from 'dsh-mcp-workspace'
 import type { ResolvedConfig } from './config.ts'
 import { underRoot } from './config.ts'
 import type { RemoteHub } from './hub.ts'
+import type { RemoteProjectRegistry } from './remoteProjects.ts'
 
 /** Shared dispatch guard: the host must exist, be online, and the path rooted. */
 function guard(hub: RemoteHub, config: ResolvedConfig, hostId: string, ...paths: string[]): void {
@@ -23,6 +24,7 @@ export function registerHubTools(
   registry: McpWorkspaceExtensionRegistry,
   hub: RemoteHub,
   config: ResolvedConfig,
+  remoteProjects?: RemoteProjectRegistry,
 ): () => void {
   const disposers = [
     registry.registerPlatformTool({
@@ -162,5 +164,50 @@ export function registerHubTools(
       },
     }),
   ]
+  const projectTools: { name: string; description: string; inputSchema: z.ZodObject<z.ZodRawShape>; handler: (args: Record<string, unknown>) => Promise<unknown> }[] = []
+  if (remoteProjects !== undefined) {
+    projectTools.push(
+      {
+        name: 'create_remote_project',
+        description: 'Register a remote directory as a first-class platform project. It appears in list_projects '
+          + '(kind "remote"), and list_files / read_file / project_info route through the host daemon. '
+          + 'remotePath must be absolute and under the configured remoteRoots; createDirectory makes it on the host.',
+        inputSchema: z.object({
+          hostId: z.string(),
+          remotePath: z.string().min(1),
+          title: z.string().min(1).max(80).optional(),
+          createDirectory: z.boolean().optional(),
+        }),
+        handler: async (args: Record<string, unknown>) => {
+          const hostId = String(args.hostId)
+          const remotePath = String(args.remotePath)
+          const title = args.title === undefined ? undefined : String(args.title)
+          if (args.createDirectory === true) {
+            guard(hub, config, hostId, remotePath)
+            await hub.exec(hostId, `mkdir -p ${JSON.stringify(remotePath)} -m 755`, {})
+          }
+          const record = remoteProjects.create(hostId, remotePath, title)
+          return { projectId: record.id, title: record.title, hostId, remotePath: record.remotePath, kind: 'remote' }
+        },
+      },
+      {
+        name: 'list_remote_projects',
+        description: 'List registered remote projects with host, path and connection state.',
+        inputSchema: z.object({}),
+        handler: async () => ({ projects: remoteProjects.list() }),
+      },
+      {
+        name: 'delete_remote_project',
+        description: 'Unregister a remote project (files on the host are not deleted).',
+        inputSchema: z.object({ projectId: z.string() }),
+        handler: async (args: Record<string, unknown>) => {
+          const projectId = String(args.projectId)
+          if (!remoteProjects.delete(projectId)) throw new Error(`unknown remote project ${projectId}`)
+          return { projectId, deleted: true }
+        },
+      },
+    )
+  }
+  for (const tool of projectTools) disposers.push(registry.registerPlatformTool(tool))
   return () => { for (const dispose of disposers.reverse()) dispose() }
 }

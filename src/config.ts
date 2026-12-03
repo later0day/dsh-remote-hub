@@ -19,6 +19,8 @@ export interface Config {
   remoteRoots: string[]
   /** Refuse exec/file operations when a host is not online. */
   execTimeoutSeconds: number
+  /** Remote-project registry store; defaults to $DSH_HOME/remote-hub/remote-projects.json. */
+  remoteProjectStorePath?: string
 }
 
 export const Config = z.object({
@@ -32,6 +34,7 @@ export const Config = z.object({
   maxPayloadBytes: z.natural().min(1024).default(1024 * 1024),
   remoteRoots: z.array(z.string()).default([]),
   execTimeoutSeconds: z.natural().min(5).default(90),
+  remoteProjectStorePath: z.string(),
 })
 
 export interface ResolvedConfig extends Config {
@@ -43,6 +46,7 @@ export interface ResolvedConfig extends Config {
   maxPayloadBytes: number
   remoteRoots: string[]
   execTimeoutSeconds: number
+  remoteProjectStorePath?: string
 }
 
 /** Lexical POSIX containment used before dispatch; the daemon canonicalizes on the remote side. */
