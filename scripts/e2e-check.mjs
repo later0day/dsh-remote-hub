@@ -65,14 +65,23 @@ try {
   const tools = (await client.listTools()).tools.map(tool => tool.name)
   check('platform extension tools present', ['create_host_enrollment', 'list_host_enrollments', 'cancel_host_enrollment', 'list_hosts', 'get_host', 'revoke_host'].every(name => tools.includes(name)), `${tools.length} total`)
 
+  const derived = `${mcpBase.replace(/^http/u, 'ws').replace(/\/mcp(\/_admin)?$/u, '')}/remote/v1`
   const first = await issue(`e2e-${Date.now()}`)
+  // Prefer the staging network over the configured public origin: the issued
+  // server carries publicWsUrl, which our test client cannot always reach
+  // (self-signed TLS). Overriding keeps the suite local to <base>.
+  first.server = derived
   check('one-time enrollment returned without persisting clear token in listing', typeof first.token === 'string' && !(JSON.stringify((await call('list_host_enrollments')).value).includes(first.token)))
 
   const noProtocol = await new Promise(resolve => {
     const ws = new WebSocket(first.server)
-    ws.once('unexpected-response', (_req, res) => { resolve(res.statusCode === 426); res.destroy() })
-    ws.once('open', () => { ws.terminate(); resolve(false) })
-    ws.once('error', () => undefined)
+    let settled = false
+    const finish = value => { if (!settled) { settled = true; resolve(value) } }
+    ws.once('unexpected-response', (_req, res) => { console.log('probe: unexpected-response', res.statusCode); finish(res.statusCode === 426); res.resume() })
+    ws.once('open', () => { ws.terminate(); finish(false) })
+    ws.once('error', e => { console.log('probe: error', e.message); finish(false) })
+    ws.once('close', () => { console.log('probe: close'); finish(false) })
+    setTimeout(() => { try { ws.terminate() } catch {} }, 5000).unref?.()
   })
   check('WSS rejects missing subprotocol', noProtocol)
 
@@ -113,11 +122,13 @@ try {
   check('revoked identity cannot reconnect', await exited(reconnect.process) !== 0 && /revoked/u.test(reconnect.stderr()))
 
   const cancelled = await issue(`cancel-${Date.now()}`)
+  cancelled.server = derived
   const cancelledResult = await call('cancel_host_enrollment', { enrollmentId: cancelled.enrollmentId })
   const cancelledClient = child(['enroll', '--server', cancelled.server, '--token', cancelled.token, '--state', join(root, 'cancelled.json')])
   check('cancelled enrollment is refused', cancelledResult.ok && await exited(cancelledClient.process) !== 0)
 
   const expiring = await issue(`expire-${Date.now()}`, 30)
+  expiring.server = derived
   await sleep(31_000)
   const expiredClient = child(['enroll', '--server', expiring.server, '--token', expiring.token, '--state', join(root, 'expired.json')])
   check('expired enrollment is refused', await exited(expiredClient.process) !== 0 && /expired/u.test(expiredClient.stderr()))
