@@ -208,6 +208,90 @@ export function registerHubTools(
       },
     )
   }
+  // PTY tools (Phase 3): open/write/drain/resize/close interactive shells.
+  const ptyTools: { name: string; description: string; inputSchema: z.ZodObject<z.ZodRawShape>; handler: (args: Record<string, unknown>) => Promise<unknown> }[] = [
+    {
+      name: 'remote_terminal_open',
+      description: 'Open an interactive PTY shell on an online remote host and return a terminalId. '
+        + 'Write input with remote_terminal_write, read output with remote_terminal_read, close with remote_terminal_close.',
+      inputSchema: z.object({
+        hostId: z.string(),
+        command: z.string().optional().describe('shell to run; default bash'),
+        cols: z.number().int().min(10).max(500).optional(),
+        rows: z.number().int().min(4).max(200).optional(),
+        cwd: z.string().optional().describe('must be absolute and under the configured remoteRoots'),
+      }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const command = args.command === undefined ? undefined : String(args.command)
+        const cols = args.cols === undefined ? undefined : Number(args.cols)
+        const rows = args.rows === undefined ? undefined : Number(args.rows)
+        const cwd = args.cwd === undefined ? undefined : String(args.cwd)
+        if (cwd !== undefined) guard(hub, config, hostId, cwd)
+        else if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        try {
+          const { streamId } = await hub.openPty(hostId, { ...(command === undefined ? {} : { command }), ...(cols === undefined ? {} : { cols }), ...(rows === undefined ? {} : { rows }), ...(cwd === undefined ? {} : { cwd }) })
+          return { hostId, terminalId: streamId }
+        } catch (error) {
+          throw new Error(`host ${hostId} pty open failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    },
+    {
+      name: 'remote_terminal_write',
+      description: 'Send input (keystrokes, commands) to an open remote terminal. End commands with \n (Enter).',
+      inputSchema: z.object({ hostId: z.string(), terminalId: z.number().int().min(1), input: z.string().min(1) }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const terminalId = Number(args.terminalId)
+        const input = String(args.input)
+        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        if (!hub.pty(hostId).write(terminalId, input)) throw new Error(`no open terminal ${terminalId} on host ${hostId}`)
+        return { hostId, terminalId, written: input.length }
+      },
+    },
+    {
+      name: 'remote_terminal_read',
+      description: 'Read output accumulated since the last read on an open remote terminal (ANSI escapes included).',
+      inputSchema: z.object({ hostId: z.string(), terminalId: z.number().int().min(1) }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const terminalId = Number(args.terminalId)
+        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        try {
+          return { hostId, terminalId, output: hub.pty(hostId).drain(terminalId) }
+        } catch (error) {
+          throw new Error(`${error instanceof Error ? error.message : String(error)} (terminal may have exited)`)
+        }
+      },
+    },
+    {
+      name: 'remote_terminal_resize',
+      description: 'Resize an open remote terminal.',
+      inputSchema: z.object({ hostId: z.string(), terminalId: z.number().int().min(1), cols: z.number().int().min(10).max(500), rows: z.number().int().min(4).max(200) }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const terminalId = Number(args.terminalId)
+        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        hub.pty(hostId).resize(terminalId, Number(args.cols), Number(args.rows))
+        return { hostId, terminalId, resized: true }
+      },
+    },
+    {
+      name: 'remote_terminal_close',
+      description: 'Close an open remote terminal.',
+      inputSchema: z.object({ hostId: z.string(), terminalId: z.number().int().min(1) }),
+      handler: async (args: Record<string, unknown>) => {
+        const hostId = String(args.hostId)
+        const terminalId = Number(args.terminalId)
+        if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
+        hub.pty(hostId).close(terminalId)
+        return { hostId, terminalId, closed: true }
+      },
+    },
+  ]
+  for (const tool of ptyTools) disposers.push(registry.registerPlatformTool(tool))
+
   for (const tool of projectTools) disposers.push(registry.registerPlatformTool(tool))
   return () => { for (const dispose of disposers.reverse()) dispose() }
 }

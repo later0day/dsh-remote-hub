@@ -123,6 +123,26 @@ export class RemoteHub {
     return live.router.sendFileRead(live.ws, path, options, options.timeout ?? this.config.execTimeoutSeconds)
   }
 
+  /** Open an interactive PTY on a connected host. */
+  openPty(hostId: string, options: { command?: string; cols?: number; rows?: number; cwd?: string } = {}): Promise<{ streamId: number }> {
+    const live = this.connections.get(hostId)
+    if (live === undefined) throw new Error(`host ${hostId} is not connected`)
+    return live.router.openPty(live.ws, options)
+  }
+
+  /** Route PTY calls to a connected host's router. */
+  pty(hostId: string): { write(streamId: number, data: string): boolean; drain(streamId: number): string; resize(streamId: number, cols: number, rows: number): void; close(streamId: number): void; list(): readonly number[] } {
+    const live = this.connections.get(hostId)
+    if (live === undefined) throw new Error(`host ${hostId} is not connected`)
+    return {
+      write: (streamId, data) => live.router.writePty(streamId, data),
+      drain: streamId => live.router.drainPty(streamId),
+      resize: (streamId, cols, rows) => live.router.resizePty(streamId, cols, rows),
+      close: streamId => live.router.closePty(streamId),
+      list: () => live.router.ptyList(),
+    }
+  }
+
   /** Write a remote file under the configured roots via atomic temp+rename. */
   writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)

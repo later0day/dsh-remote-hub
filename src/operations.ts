@@ -7,7 +7,24 @@
 import type { WebSocket } from 'ws'
 import { randomUUID } from 'node:crypto'
 
+const CHANNEL_STDOUT = 0x01
+const CHANNEL_STDERR = 0x02
+const CHANNEL_FILE_DATA = 0x03
+const CHANNEL_PTY_OUTPUT = 0x04
+const CHANNEL_PTY_INPUT = 0x05
+
 interface ChannelBuffer { buf: Buffer[]; bytes: number; maxBytes: number }
+
+interface PtySession {
+  readonly streamId: number
+  readonly ws: WebSocket
+  buffer: Buffer[]
+  cursor: number
+  exited: boolean
+  listeners: unknown[]
+  timer: NodeJS.Timeout
+  settleOpen(value: { streamId: number } | Error): void
+}
 
 export interface OperationHandle {
   readonly operationId: string
@@ -153,6 +170,20 @@ export class OperationRouter {
 
     const opId = String(frame.operationId ?? '')
     const streamId = Number(frame.streamId ?? 0)
+    // PTY frames are routed by streamId before operation lookup: PTY sessions
+    // live in ptySessions, not in the operations table.
+    if (frame.type === 'pty-opened' || frame.type === 'pty-error' || frame.type === 'pty-exit') {
+      const ptyFrame = frame as unknown as { type: string; streamId: number; error?: string }
+      if (frame.type === 'pty-opened' || frame.type === 'pty-error') {
+        const session = this.ptySessions.get(streamId)
+        if (session === undefined) return
+        if (frame.type === 'pty-opened') session.settleOpen({ streamId })
+        else session.settleOpen(new Error(String(ptyFrame.error ?? 'pty open failed')))
+        return
+      }
+      this.finishPty(streamId)
+      return
+    }
     const op = streamId === 0 ? this.ops.get(opId) : this.byStream.get(streamId)
     if (op === undefined) return
 
@@ -192,9 +223,13 @@ export class OperationRouter {
       const streamId = src.readUInt32BE(offset + 1)
       const payload = src.subarray(offset + 7, offset + 7 + length)
       offset += 7 + length
+      if (channel === CHANNEL_PTY_OUTPUT) {
+        this.appendPtyOutput(streamId, payload)
+        continue
+      }
       const op = this.byStream.get(streamId)
       if (op === undefined) continue
-      const target = channel === 1 ? op.stdout : channel === 2 ? op.stderr : undefined
+      const target = channel === CHANNEL_STDOUT ? op.stdout : channel === CHANNEL_STDERR ? op.stderr : undefined
       if (target !== undefined) {
         const remaining = target.maxBytes - target.bytes
         if (remaining > 0) {
@@ -203,13 +238,107 @@ export class OperationRouter {
           target.bytes += data.byteLength
         }
         if (target.bytes >= target.maxBytes) op.truncated = true
-      } else if (channel === 3) {
+      } else if (channel === CHANNEL_FILE_DATA) {
         op.received += payload.byteLength
         if (op.data !== undefined && op.received <= op.data.maxBytes) {
           op.data.buf.push(payload)
         }
       }
     }
+  }
+
+  // ---- Phase-3 PTY sessions ----
+
+  private readonly ptySessions = new Map<number, PtySession>()
+
+  /** Open a PTY on the daemon; resolves once the daemon confirms. */
+  openPty(ws: WebSocket, options: { command?: string; cols?: number; rows?: number; cwd?: string } = {}, timeout = 15): Promise<{ streamId: number }> {
+    const streamId = this.newStreamId()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.ptySessions.delete(streamId); reject(new Error('pty open timed out')) }, timeout * 1000)
+      timer.unref()
+      const session: PtySession = {
+        streamId, ws,
+        buffer: [],
+        cursor: 0,
+        exited: false,
+        listeners: [],
+        timer,
+        settleOpen: value => {
+          clearTimeout(timer)
+          if (this.ptySessions.get(streamId) !== session) return
+          if (value instanceof Error) { this.ptySessions.delete(streamId); reject(value); return }
+          resolve({ streamId })
+        },
+      }
+      this.ptySessions.set(streamId, session)
+      ws.send(JSON.stringify({ type: 'pty-open', streamId, ...options }))
+    })
+  }
+
+  /** Write input to a PTY session as a binary pty-input frame. */
+  writePty(streamId: number, data: string): boolean {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined || session.exited) return false
+    const payload = Buffer.from(data, 'utf8')
+    for (let offset = 0; offset < payload.byteLength; offset += 0xffff) {
+      const piece = payload.subarray(offset, offset + 0xffff)
+      const header = Buffer.allocUnsafe(7)
+      header[0] = CHANNEL_PTY_INPUT
+      header.writeUInt32BE(streamId, 1)
+      header.writeUInt16BE(piece.byteLength, 5)
+      session.ws.send(Buffer.concat([header, piece]))
+    }
+    if (payload.byteLength === 0) {
+      const header = Buffer.allocUnsafe(7)
+      header[0] = CHANNEL_PTY_INPUT
+      header.writeUInt32BE(streamId, 1)
+      header.writeUInt16BE(0, 5)
+      session.ws.send(header)
+    }
+    return true
+  }
+
+  /** Collect output since the last drain; returns the new text. */
+  drainPty(streamId: number): string {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined) throw new Error(`no pty session ${streamId}`)
+    const fresh = session.buffer.slice(session.cursor)
+    session.cursor = session.buffer.length
+    return Buffer.concat(fresh).toString('utf8')
+  }
+
+  /** Resize a PTY session. */
+  resizePty(streamId: number, cols: number, rows: number): void {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined) throw new Error(`no pty session ${streamId}`)
+    session.ws.send(JSON.stringify({ type: 'pty-resize', streamId, cols, rows }))
+  }
+
+  /** Close a PTY session. */
+  closePty(streamId: number): void {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined) throw new Error(`no pty session ${streamId}`)
+    session.ws.send(JSON.stringify({ type: 'pty-close', streamId }))
+  }
+
+  /** List live PTY session ids. */
+  ptyList(): readonly number[] { return [...this.ptySessions.keys()] }
+
+  /** Drop a PTY session's state (after pty-exit). */
+  private finishPty(streamId: number): void {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined) return
+    session.exited = true
+    clearTimeout(session.timer)
+    this.ptySessions.delete(streamId)
+  }
+
+  private appendPtyOutput(streamId: number, payload: Buffer): void {
+    const session = this.ptySessions.get(streamId)
+    if (session === undefined) return
+    session.buffer.push(payload)
+    if (session.buffer.length > 400) session.buffer.splice(0, session.buffer.length - 400)
   }
 
   private settle(opId: string, error: string | null, terminal: Record<string, unknown> | null): void {
