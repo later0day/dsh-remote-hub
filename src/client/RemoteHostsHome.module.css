@@ -1,0 +1,196 @@
+.dashboard {
+  position: absolute;
+  z-index: 2;
+  top: 20px;
+  right: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 44px));
+  max-height: min(260px, calc(100% - 40px));
+  padding: 14px;
+  overflow: auto;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.dashboardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dashboardHeader > div {
+  min-width: 0;
+}
+
+.dashboard h2,
+.dashboard p {
+  margin: 0;
+}
+
+.dashboard h2 {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.dashboardHeader p,
+.dashboardState,
+.moreHosts,
+.projectCount {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.hostList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hostList li {
+  display: grid;
+  grid-template-columns: auto minmax(72px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.hostName {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostPlatform {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostStatus {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modal {
+  width: min(480px, calc(100vw - 24px));
+}
+
+.modePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding-top: 16px;
+}
+
+.modePanel > p {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
+  outline: none;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.field select:focus-visible {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.field small {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.notice,
+.error,
+.success {
+  padding: 9px 11px;
+  border-radius: var(--dsw-radius-lg);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.notice {
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.error {
+  border: 0.5px solid var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-error);
+}
+
+.success {
+  border: 0.5px solid var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+@media (max-width: 700px) {
+  .dashboard {
+    top: 8px;
+    right: 12px;
+    width: calc(100% - 24px);
+    max-height: 190px;
+    padding: 12px;
+  }
+
+  .hostList li {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .hostPlatform {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .field select,
+  .field input {
+    font-size: 16px;
+  }
+}

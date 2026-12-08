@@ -5,6 +5,7 @@ import type { ResolvedConfig } from './config.ts'
 import { underRoot } from './config.ts'
 import type { RemoteHub } from './hub.ts'
 import type { RemoteProjectRegistry } from './remoteProjects.ts'
+import { shellQuote } from './shell.ts'
 
 /** Shared dispatch guard: the host must exist, be online, and the path rooted. */
 function guard(hub: RemoteHub, config: ResolvedConfig, hostId: string, ...paths: string[]): void {
@@ -46,7 +47,7 @@ export function registerHubTools(
           token: issued.token,
           expiresAt: issued.enrollment.expiresAt,
           server,
-          command: `dsh-remote-daemon enroll --server ${JSON.stringify(server)} --token ${JSON.stringify(issued.token)}`,
+          command: `dsh-remote-daemon enroll --server ${shellQuote(server)} --token ${shellQuote(issued.token)}`,
           note: 'The enrollment token is one-time and is not stored in clear text. Do not paste it into task instructions or logs.',
         }
       },
@@ -184,7 +185,7 @@ export function registerHubTools(
           const title = args.title === undefined ? undefined : String(args.title)
           if (args.createDirectory === true) {
             guard(hub, config, hostId, remotePath)
-            await hub.exec(hostId, `mkdir -p ${JSON.stringify(remotePath)} -m 755`, {})
+            await hub.exec(hostId, `mkdir -p -m 755 -- ${shellQuote(remotePath)}`, {})
           }
           const record = remoteProjects.create(hostId, remotePath, title)
           return { projectId: record.id, title: record.title, hostId, remotePath: record.remotePath, kind: 'remote' }

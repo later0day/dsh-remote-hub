@@ -67,7 +67,7 @@ export class OperationRouter {
   sendExec(
     ws: WebSocket,
     command: string,
-    options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number } = {},
+    options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; roots?: readonly string[]; scope?: string } = {},
     timeout: number = 60,
   ): Promise<unknown> {
     const opId = randomUUID()
@@ -84,6 +84,8 @@ export class OperationRouter {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+        ...(options.roots === undefined ? {} : { roots: options.roots }),
+        ...(options.scope === undefined ? {} : { scope: options.scope }),
       }))
     })
   }
@@ -92,7 +94,7 @@ export class OperationRouter {
   sendFileRead(
     ws: WebSocket,
     path: string,
-    options: { offset?: number; maxBytes?: number } = {},
+    options: { offset?: number; maxBytes?: number; roots?: readonly string[]; scope?: string } = {},
     timeout: number = 60,
   ): Promise<unknown> {
     const opId = randomUUID()
@@ -109,6 +111,8 @@ export class OperationRouter {
         streamId, operationId: opId, path,
         offset: options.offset ?? 0,
         maxBytes: options.maxBytes ?? 1024 * 1024,
+        ...(options.roots === undefined ? {} : { roots: options.roots }),
+        ...(options.scope === undefined ? {} : { scope: options.scope }),
       }))
     })
   }
@@ -118,7 +122,7 @@ export class OperationRouter {
     ws: WebSocket,
     path: string,
     content: Buffer,
-    options: { mode?: number } = {},
+    options: { mode?: number; roots?: readonly string[]; scope?: string } = {},
     timeout: number = 60,
   ): Promise<unknown> {
     const opId = randomUUID()
@@ -135,6 +139,8 @@ export class OperationRouter {
         streamId, operationId: opId, path,
         size: content.byteLength,
         ...(options.mode === undefined ? {} : { mode: options.mode }),
+        ...(options.roots === undefined ? {} : { roots: options.roots }),
+        ...(options.scope === undefined ? {} : { scope: options.scope }),
       }))
       // Binary file-data frames are sent only after the daemon's
       // file-write-acceptance registers its listener, otherwise the frames can
@@ -252,7 +258,7 @@ export class OperationRouter {
   private readonly ptySessions = new Map<number, PtySession>()
 
   /** Open a PTY on the daemon; resolves once the daemon confirms. */
-  openPty(ws: WebSocket, options: { command?: string; cols?: number; rows?: number; cwd?: string } = {}, timeout = 15): Promise<{ streamId: number }> {
+  openPty(ws: WebSocket, options: { command?: string; cols?: number; rows?: number; cwd?: string; roots?: readonly string[]; scope?: string } = {}, timeout = 15): Promise<{ streamId: number }> {
     const streamId = this.newStreamId()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.ptySessions.delete(streamId); reject(new Error('pty open timed out')) }, timeout * 1000)
@@ -346,12 +352,17 @@ export class OperationRouter {
     if (op === undefined) return
     this.ops.delete(opId)
     this.byStream.delete(op.streamId)
+    this.pendingSends.delete(opId)
     clearTimeout(op.timer)
     if (error !== null) {
       op.reject(new Error(error))
       return
     }
     if (terminal === null) return
+    if (typeof terminal.error === 'string' && terminal.error.length > 0) {
+      op.reject(new Error(terminal.error))
+      return
+    }
     if (terminal.type === 'exec-exit') {
       const stdout = op.stdout?.buf !== undefined && op.stdout.buf.length > 0 ? Buffer.concat(op.stdout.buf).toString('utf8') : ''
       const stderr = op.stderr?.buf !== undefined && op.stderr.buf.length > 0 ? Buffer.concat(op.stderr.buf).toString('utf8') : ''

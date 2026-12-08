@@ -1,12 +1,16 @@
 // Remote-project e2e: create, list, file routing, session boundary, delete.
 // Usage: node scripts/e2e-remote-projects.mjs <mcp-base> <admin-token-file> <state-file>
 import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
 const [base, tokenFile, stateFile] = process.argv.slice(2)
 const token = readFileSync(tokenFile, 'utf8').trim()
 const state = JSON.parse(readFileSync(stateFile, 'utf8'))
 const hostId = state.deviceId
+const testRoot = posix.normalize(process.env.E2E_REMOTE_ROOT ?? '/root/remote-projects')
+const projectPath = posix.join(testRoot, 'dsh-remote-e2e/app')
+const readmePath = posix.join(projectPath, 'README.md')
 const results = []
 const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`) }
 
@@ -22,7 +26,7 @@ try {
   check('daemon online', !r.isError && r.value.host?.state === 'online')
   if (r.isError || r.value.host?.state !== 'online') throw new Error('daemon offline')
 
-  r = await call('create_remote_project', { hostId, remotePath: '/tmp/dsh-remote-e2e/app', createDirectory: true, title: 'Remote App' })
+  r = await call('create_remote_project', { hostId, remotePath: projectPath, createDirectory: true, title: 'Remote App' })
   check('create_remote_project', !r.isError && r.value.kind === 'remote', JSON.stringify(r.value).slice(0, 100))
   const projectId = r.value.projectId
 
@@ -32,7 +36,7 @@ try {
   check('list_projects merges remote + local', !r.isError && remote.some(p => p.id === projectId) && local.length >= 4, `local=${local.length} remote=${remote.length}`)
 
   // Seed a file on the remote host through the raw tool, then read via project routing.
-  r = await call('remote_write_file', { hostId, path: '/tmp/dsh-remote-e2e/app/README.md', content: Buffer.from('# Remote App\nline-2\nline-3\n').toString('base64') })
+  r = await call('remote_write_file', { hostId, path: readmePath, content: Buffer.from('# Remote App\nline-2\nline-3\n').toString('base64') })
   check('seed remote file', !r.isError && r.value.committed === true)
 
   r = await call('read_file', { projectId, path: 'README.md' })
@@ -42,7 +46,7 @@ try {
   check('list_files routed to remote', !r.isError && (r.value.entries ?? []).some(e => e.path === 'README.md'), JSON.stringify((r.value.entries ?? []).map(e => e.path)).slice(0, 120))
 
   r = await call('project_info', { projectId })
-  check('project_info remote view', !r.isError && r.value.kind === 'remote' && r.value.hostId === hostId && r.value.path === '/tmp/dsh-remote-e2e/app')
+  check('project_info remote view', !r.isError && r.value.kind === 'remote' && r.value.hostId === hostId && r.value.path === projectPath)
 
   r = await call('list_files', { projectId, path: 'sub', depth: 1 })
   check('nested path join', !r.isError || /no such|not found/iu.test(r.text), r.text.slice(0, 60))
@@ -53,7 +57,7 @@ try {
   r = await call('send_message', { projectId, message: 'hello' })
   check('session tool on remote project reports boundary', r.isError && /no DSH sessions|remote_exec/u.test(r.text), r.text.slice(0, 70))
 
-  r = await call('create_remote_project', { hostId, remotePath: '/tmp/dsh-remote-e2e/app' })
+  r = await call('create_remote_project', { hostId, remotePath: projectPath })
   check('duplicate remote project refused', r.isError && /already exists/u.test(r.text))
 
   r = await call('create_remote_project', { hostId, remotePath: '/etc/evil' })
