@@ -2,12 +2,16 @@
 // Usage: node scripts/e2e-files.mjs <mcp-base> <admin-token-file> <state-file>
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
 const [base, tokenFile, stateFile] = process.argv.slice(2)
 const token = readFileSync(tokenFile, 'utf8').trim()
 const state = JSON.parse(readFileSync(stateFile, 'utf8'))
 const hostId = state.deviceId
+const testRoot = posix.normalize(process.env.E2E_REMOTE_ROOT ?? '/root/remote-projects')
+const writePath = posix.join(testRoot, 'write-test.txt')
+const bigPath = posix.join(testRoot, 'write-big.bin')
 const results = []
 const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`) }
 
@@ -25,23 +29,23 @@ try {
 
   const payload = Buffer.from('dsh remote file write test\n'.repeat(200))  // 5.2KB
   const sha = createHash('sha256').update(payload).digest('hex')
-  r = await call('remote_write_file', { hostId, path: '/tmp/dsh-remote-e2e/write-test.txt', content: payload.toString('base64') })
+  r = await call('remote_write_file', { hostId, path: writePath, content: payload.toString('base64') })
   check('write 5.2KB file', r.ok && r.value.committed === true && r.value.sha256 === sha, `committed=${r.value.committed} sha-ok=${r.value.sha256 === sha}`)
 
-  r = await call('remote_read_file', { hostId, path: '/tmp/dsh-remote-e2e/write-test.txt' })
+  r = await call('remote_read_file', { hostId, path: writePath })
   const roundTrip = r.ok && Buffer.from(r.value.content ?? '', 'base64').equals(payload)
   check('read back and verify bytes', roundTrip, `bytes=${r.value.bytes}`)
 
-  r = await call('remote_read_file', { hostId, path: '/tmp/dsh-remote-e2e/write-test.txt', offset: 0, maxBytes: 26 })
+  r = await call('remote_read_file', { hostId, path: writePath, offset: 0, maxBytes: 26 })
   check('paged read (26 bytes)', r.ok && r.value.bytes === 26 && Buffer.from(r.value.content ?? '', 'base64').toString() === 'dsh remote file write test')
 
   // 200KB binary payload: exercises multi-frame write and read paths.
   const big = Buffer.alloc(200_000)
   for (let i = 0; i < big.byteLength; i += 8) big.writeUInt32BE(i, i < big.byteLength - 4 ? i : big.byteLength - 4)
   const bigSha = createHash('sha256').update(big).digest('hex')
-  r = await call('remote_write_file', { hostId, path: '/tmp/dsh-remote-e2e/write-big.bin', content: big.toString('base64') })
+  r = await call('remote_write_file', { hostId, path: bigPath, content: big.toString('base64') })
   check('write 200KB binary', r.ok && r.value.committed === true && r.value.sha256 === bigSha)
-  r = await call('remote_read_file', { hostId, path: '/tmp/dsh-remote-e2e/write-big.bin', maxBytes: 16 * 1024 * 1024 })
+  r = await call('remote_read_file', { hostId, path: bigPath, maxBytes: 16 * 1024 * 1024 })
   check('read 200KB binary intact', r.ok && Buffer.from(r.value.content ?? '', 'base64').equals(big), `bytes=${r.value.bytes}`)
 
   // Root guard refusals: these surface as thrown errors from the MCP client.
@@ -55,8 +59,8 @@ try {
   await expectRefusal('exec cwd outside roots refused', 'remote_exec', { hostId, command: 'id', cwd: '/etc' })
 
   // Exec with a legal cwd still works after the guard.
-  r = await call('remote_exec', { hostId, command: 'pwd', cwd: '/tmp/dsh-remote-e2e' })
-  check('exec inside roots works', r.ok && (r.value.stdout ?? '').trim() === '/tmp/dsh-remote-e2e')
+  r = await call('remote_exec', { hostId, command: 'pwd', cwd: testRoot })
+  check('exec inside roots works', r.ok && (r.value.stdout ?? '').trim() === testRoot)
 
   const tools = (await client.listTools()).tools.map(t => t.name)
   check('file tools registered', tools.includes('remote_read_file') && tools.includes('remote_write_file'), `${tools.length} total`)

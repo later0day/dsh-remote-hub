@@ -110,24 +110,34 @@ export class RemoteHub {
   }
 
   /** Execute a command on a connected host and return stdout/stderr. */
-  exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number } = {}): Promise<unknown> {
+  exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
-    return live.router.sendExec(live.ws, command, options, options.timeout ?? this.config.execTimeoutSeconds)
+    return live.router.sendExec(
+      live.ws,
+      command,
+      { ...options, roots: this.config.remoteRoots },
+      options.timeout ?? this.config.execTimeoutSeconds,
+    )
   }
 
   /** Read a remote file under the configured roots; returns base64 content. */
-  readFile(hostId: string, path: string, options: { offset?: number; maxBytes?: number; timeout?: number } = {}): Promise<unknown> {
+  readFile(hostId: string, path: string, options: { offset?: number; maxBytes?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
-    return live.router.sendFileRead(live.ws, path, options, options.timeout ?? this.config.execTimeoutSeconds)
+    return live.router.sendFileRead(
+      live.ws,
+      path,
+      { ...options, roots: this.config.remoteRoots },
+      options.timeout ?? this.config.execTimeoutSeconds,
+    )
   }
 
   /** Open an interactive PTY on a connected host. */
-  openPty(hostId: string, options: { command?: string; cols?: number; rows?: number; cwd?: string } = {}): Promise<{ streamId: number }> {
+  openPty(hostId: string, options: { command?: string; cols?: number; rows?: number; cwd?: string; scope?: string } = {}): Promise<{ streamId: number }> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
-    return live.router.openPty(live.ws, options)
+    return live.router.openPty(live.ws, { ...options, roots: this.config.remoteRoots })
   }
 
   /** Route PTY calls to a connected host's router. */
@@ -144,18 +154,26 @@ export class RemoteHub {
   }
 
   /** Write a remote file under the configured roots via atomic temp+rename. */
-  writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number } = {}): Promise<unknown> {
+  writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
-    return live.router.sendFileWrite(live.ws, path, content, options, options.timeout ?? this.config.execTimeoutSeconds)
+    return live.router.sendFileWrite(
+      live.ws,
+      path,
+      content,
+      { ...options, roots: this.config.remoteRoots },
+      options.timeout ?? this.config.execTimeoutSeconds,
+    )
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
     clearInterval(this.leaseTimer)
-    for (const connection of this.connections.values()) connection.ws.close(1001, 'server shutdown')
-    this.connections.clear()
+    for (const connection of [...this.connections.values()]) {
+      this.releaseConnection(connection)
+      connection.ws.close(1001, 'server shutdown')
+    }
     this.wss.close()
   }
 
@@ -194,10 +212,15 @@ export class RemoteHub {
         return
       }
       try {
+        const address = remoteAddress(req)
+        const seen = {
+          lastHeartbeatAt: new Date().toISOString(),
+          ...(address === undefined ? {} : { remoteAddress: address }),
+        }
         const host = hello.enrollmentToken === undefined
-          ? this.store.activateHost(hello.deviceId as string, hello.publicKeyPem, factsOf(hello))
-          : this.store.registerHost(hello.enrollmentToken, hello.publicKeyPem, factsOf(hello))
-        this.admit(ws, host, remoteAddress(req), onError)
+          ? this.store.activateHost(hello.deviceId as string, hello.publicKeyPem, factsOf(hello), seen)
+          : this.store.registerHost(hello.enrollmentToken, hello.publicKeyPem, factsOf(hello), seen)
+        this.admit(ws, host, address, onError)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         const revoked = /revoked/u.test(message)
@@ -231,9 +254,7 @@ export class RemoteHub {
       }
       this.handleFrame(connection, rawText(data))
     })
-    ws.once('close', () => {
-      if (this.connections.get(host.id) === connection) this.connections.delete(host.id)
-    })
+    ws.once('close', () => { this.releaseConnection(connection) })
     this.send(ws, {
       type: 'welcome', protocol: PROTOCOL_VERSION,
       deviceId: host.id, generation: host.connectionGeneration,
@@ -289,7 +310,7 @@ export class RemoteHub {
       if (now - connection.lastHeartbeatAt > this.config.leaseSeconds * 1000) {
         // Lease state is authoritative even when the stopped/unreachable peer
         // cannot complete a WebSocket close handshake.
-        if (this.connections.get(connection.host.id) === connection) this.connections.delete(connection.host.id)
+        this.releaseConnection(connection)
         this.send(connection.ws, { type: 'error', code: 'heartbeat-timeout', message: 'heartbeat lease expired' })
         connection.ws.close(CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat timeout')
         const force = setTimeout(() => { if (connection.ws.readyState !== WebSocket.CLOSED) connection.ws.terminate() }, 1_000)
@@ -300,6 +321,20 @@ export class RemoteHub {
     }
   }
 
+  private releaseConnection(connection: Connection): void {
+    if (this.connections.get(connection.host.id) !== connection) return
+    try {
+      this.store.recordHostSeen(
+        connection.host.id,
+        new Date(connection.lastHeartbeatAt).toISOString(),
+        connection.remoteAddress,
+      )
+    } catch (error) {
+      this.logger.warn(`remote-hub could not persist last-seen state for ${connection.host.id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    this.connections.delete(connection.host.id)
+  }
+
   private view(host: HostRecord): HostView {
     const connection = this.connections.get(host.id)
     const state = host.revokedAt !== undefined ? 'revoked' : connection === undefined ? 'offline' : 'online'
@@ -307,11 +342,16 @@ export class RemoteHub {
       id: host.id, label: host.label, state,
       generation: host.connectionGeneration,
       createdAt: host.createdAt, updatedAt: host.updatedAt,
-      ...(connection === undefined ? {} : {
-        connectedAt: new Date(connection.connectedAt).toISOString(),
-        lastHeartbeatAt: new Date(connection.lastHeartbeatAt).toISOString(),
-        ...(connection.remoteAddress === undefined ? {} : { remoteAddress: connection.remoteAddress }),
-      }),
+      ...(connection === undefined
+        ? {
+            ...(host.lastHeartbeatAt === undefined ? {} : { lastHeartbeatAt: host.lastHeartbeatAt }),
+            ...(host.remoteAddress === undefined ? {} : { remoteAddress: host.remoteAddress }),
+          }
+        : {
+            connectedAt: new Date(connection.connectedAt).toISOString(),
+            lastHeartbeatAt: new Date(connection.lastHeartbeatAt).toISOString(),
+            ...(connection.remoteAddress === undefined ? {} : { remoteAddress: connection.remoteAddress }),
+          }),
       bootId: host.bootId, daemonVersion: host.daemonVersion,
       os: host.os, arch: host.arch, hostname: host.hostname,
       capabilities: host.capabilities,

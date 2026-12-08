@@ -9,10 +9,12 @@ import { randomUUID } from 'node:crypto'
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import type { RemoteFileEntry, RemoteFilesBackend, RemoteProjectView, RemoteReadFilePage } from 'dsh-mcp-workspace'
 import { underRoot, type ResolvedConfig } from './config.ts'
 import type { RemoteHub } from './hub.ts'
+import type { RemoteProjectBrowserView } from './projectsApi.ts'
+import { shellQuote } from './shell.ts'
 
 interface RemoteProjectRecord {
   readonly id: string
@@ -33,11 +35,21 @@ export function defaultRemoteProjectStorePath(): string {
   return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'remote-hub', 'remote-projects.json')
 }
 
-/** Path join + lexical containment in the POSIX world of the remote host. */
+/** Join a project-relative POSIX path and reject lexical escapes. */
 function joinRemote(base: string, relative: string): string {
-  const clean = relative.replace(/^\/+/u, '').replace(/\/+$/u, '')
-  if (clean === '' || clean === '.') return base.replace(/\/+$/u, '')
-  return `${base.replace(/\/+$/u, '')}/${clean}`
+  if (relative.includes('\0')) throw new Error('project paths cannot contain NUL bytes')
+  const root = posix.normalize(base)
+  const target = posix.resolve(root, relative)
+  if (target !== root && !target.startsWith(root === '/' ? '/' : `${root}/`)) {
+    throw new Error(`path escapes remote project root: ${relative}`)
+  }
+  return target
+}
+
+function normalizeRemotePath(path: string): string {
+  if (!path.startsWith('/')) throw new Error('remotePath must be absolute')
+  if (/[\0\r\n]/u.test(path)) throw new Error('remotePath cannot contain NUL or newline characters')
+  return posix.normalize(path)
 }
 
 /**
@@ -75,23 +87,54 @@ export class RemoteProjectRegistry {
     const host = this.hub.getHost(hostId)
     if (host === undefined) throw new Error(`unknown host ${hostId}`)
     if (host.state === 'revoked') throw new Error(`host ${hostId} is revoked`)
-    if (!remotePath.startsWith('/')) throw new Error('remotePath must be absolute')
-    if (this.config.remoteRoots.length === 0 || !underRoot(this.config.remoteRoots, remotePath)) {
+    const normalizedPath = normalizeRemotePath(remotePath)
+    if (this.config.remoteRoots.length === 0 || !underRoot(this.config.remoteRoots, normalizedPath)) {
       throw new Error(`remotePath must resolve under one of: ${this.config.remoteRoots.join(', ')}`)
     }
-    if (this.data.projects.some(project => project.hostId === hostId && project.remotePath === remotePath)) {
-      throw new Error(`a remote project for ${remotePath} on this host already exists`)
+    if (this.data.projects.some(project => project.hostId === hostId && posix.normalize(project.remotePath) === normalizedPath)) {
+      throw new Error(`a remote project for ${normalizedPath} on this host already exists`)
     }
     const record: RemoteProjectRecord = {
       id: randomUUID(),
-      title: title ?? remotePath.split('/').filter(Boolean).pop() ?? remotePath,
-      hostId, remotePath,
+      title: title ?? normalizedPath.split('/').filter(Boolean).pop() ?? normalizedPath,
+      hostId, remotePath: normalizedPath,
       createdAt: new Date().toISOString(),
     }
     this.data = { version: 1, projects: [...this.data.projects, record] }
     this.save()
     this.log(`remote project created: ${record.id} ${host.label}:${record.remotePath}`)
     return record
+  }
+
+  /** Validate an online remote directory before persisting a browser-created project. */
+  async createConnected(hostId: string, remotePath: string, title?: string): Promise<RemoteProjectBrowserView> {
+    const host = this.hub.getHost(hostId)
+    if (host === undefined) throw new Error(`unknown host ${hostId}`)
+    if (host.state !== 'online') throw new Error(`host ${host.label} is ${host.state}`)
+    const normalizedPath = normalizeRemotePath(remotePath)
+    if (this.config.remoteRoots.length === 0 || !underRoot(this.config.remoteRoots, normalizedPath)) {
+      throw new Error(`remotePath must resolve under one of: ${this.config.remoteRoots.join(', ')}`)
+    }
+    const checked = await this.hub.exec(
+      hostId,
+      `if [ -d ${shellQuote(normalizedPath)} ]; then cd ${shellQuote(normalizedPath)} && pwd -P; else exit 1; fi`,
+    )
+    const result = typeof checked === 'object' && checked !== null
+      ? checked as { exitCode?: number | null; stdout?: string }
+      : {}
+    if (result.exitCode !== 0) throw new Error(`remote directory does not exist: ${normalizedPath}`)
+    const canonicalPath = result.stdout?.replace(/\r?\n$/u, '')
+    if (canonicalPath === undefined || !canonicalPath.startsWith('/') || !underRoot(this.config.remoteRoots, canonicalPath)) {
+      throw new Error(`remote directory resolves outside the configured roots: ${normalizedPath}`)
+    }
+    if (this.hub.getHost(hostId)?.state !== 'online') throw new Error(`host ${host.label} disconnected during project creation`)
+    const record = this.create(hostId, canonicalPath, title?.trim() || undefined)
+    return this.browserView(record)
+  }
+
+  /** Browser projection of all persisted remote projects. */
+  browserViews(): readonly RemoteProjectBrowserView[] {
+    return this.data.projects.map(project => this.browserView(project))
   }
 
   delete(projectId: string): boolean {
@@ -105,6 +148,13 @@ export class RemoteProjectRegistry {
   /** The service handed to dsh-mcp-workspace as ctx.mcpRemoteProjects. */
   service(): RemoteProjectsServiceImpl {
     return new RemoteProjectsServiceImpl(this)
+  }
+
+  private browserView(record: RemoteProjectRecord): RemoteProjectBrowserView {
+    return {
+      ...record,
+      connectionState: this.hub.getHost(record.hostId)?.state ?? 'offline',
+    }
   }
 
   private save(): void {
@@ -139,7 +189,10 @@ class RemoteFilesBackendImpl implements RemoteFilesBackend {
   async readFile(path: string, offset: number, maxLines: number): Promise<RemoteReadFilePage> {
     const absolute = joinRemote(this.record.remotePath, path)
     const hub = this.registry.hub
-    const raw = (await hub.readFile(this.record.hostId, absolute, { maxBytes: READ_CHUNK })) as { content?: string, bytes?: number, truncated?: boolean }
+    const raw = (await hub.readFile(this.record.hostId, absolute, {
+      maxBytes: READ_CHUNK,
+      scope: this.record.remotePath,
+    })) as { content?: string, bytes?: number, truncated?: boolean }
     const bytes = Buffer.from(raw.content ?? '', 'base64')
     const text = bytes.toString('utf8')
     const lines = text.split('\n')
@@ -163,16 +216,24 @@ class RemoteFilesBackendImpl implements RemoteFilesBackend {
     if (hostView?.state !== 'online') {
       throw new Error(`host ${this.record.hostId} is ${hostView?.state ?? 'offline'}; reconnect the daemon to list files`)
     }
-    const command = `find ${JSON.stringify(absolute)} -maxdepth ${String(depth)} -printf '%y %s %p\\n' 2>/dev/null | head -n ${String(limit + 1)}`
-    const result = (await hub.exec(this.record.hostId, command, { cwd: this.record.remotePath })) as { stdout?: string, exitCode?: number | null }
+    const command = `find . -maxdepth ${String(depth)} -printf '%y %s %p\\n' 2>/dev/null | head -n ${String(limit + 1)}`
+    const result = (await hub.exec(this.record.hostId, command, {
+      cwd: absolute,
+      scope: this.record.remotePath,
+    })) as { stdout?: string, exitCode?: number | null }
     const lines = (result.stdout ?? '').split('\n').filter(line => line.length > 0)
     const truncated = lines.length > limit
+    const projectPrefix = absolute === this.record.remotePath
+      ? ''
+      : absolute.slice(this.record.remotePath.length).replace(/^\/+/u, '')
     const entries: RemoteFileEntry[] = lines.slice(0, limit).map(line => {
       const kind = line.slice(0, 1)
       const space = line.indexOf(' ', 2)
       const size = Number(line.slice(2, space))
-      const absolutePath = line.slice(space + 1)
-      const relative = absolutePath === this.record.remotePath ? '.' : absolutePath.slice(this.record.remotePath.length).replace(/^\/+/u, '')
+      const listedPath = line.slice(space + 1).replace(/^\.\/?/u, '')
+      const relative = listedPath === ''
+        ? projectPrefix || '.'
+        : posix.join(projectPrefix, listedPath)
       return { path: relative, type: kind === 'd' ? 'dir' : 'file', ...(Number.isFinite(size) && size >= 0 ? { size } : {}) }
     })
     return { entries, truncated }

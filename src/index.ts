@@ -5,12 +5,12 @@
  * No DSH core source is modified.
  * @module dsh-remote-hub
  */
-import type { IncomingMessage } from 'node:http'
-import type { Duplex } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { McpWorkspaceExtensionRegistry } from 'dsh-mcp-workspace'
 import { Config, type ResolvedConfig } from './config.ts'
 import { RemoteHub, type HubLogger } from './hub.ts'
+import { registerRemoteHostsRoute, registerRemoteProjectsRoutes } from './http.ts'
 import { RemoteProjectRegistry, defaultRemoteProjectStorePath } from './remoteProjects.ts'
 import { RemoteHubStore, defaultHubStorePath } from './store.ts'
 import { registerHubTools } from './tools.ts'
@@ -23,16 +23,7 @@ export type { HostView, EnrollmentView } from './types.ts'
 export const name = 'dsh-remote-hub'
 export const inject = ['webServer', 'mcpWorkspaceExtensions']
 
-interface WebServerLike {
-  registerUpgrade(route: {
-    path: string
-    auth: 'anonymous' | 'required'
-    handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
-  }): () => void
-}
-
 interface PluginContext extends Context {
-  webServer: WebServerLike
   mcpWorkspaceExtensions: McpWorkspaceExtensionRegistry
 }
 
@@ -70,6 +61,11 @@ export function apply(ctx: PluginContext, config: Config): void {
   ctx.effect(() => () => { hub.close() }, 'remote-hub: lifecycle')
   const registry = new RemoteProjectRegistry(hub, resolved, resolved.remoteProjectStorePath ?? defaultRemoteProjectStorePath(), message => rawLogger.info(message))
   ctx.effect(() => ctx.provide('mcpRemoteProjects', registry.service()), 'remote-hub: remote projects service')
+  ctx.effect(() => registerRemoteHostsRoute(ctx.webServer, hub), 'remote-hub: host list route')
+  ctx.effect(
+    () => registerRemoteProjectsRoutes(ctx.webServer, registry, resolved.remoteRoots),
+    'remote-hub: browser project routes',
+  )
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: resolved.routePath,
     auth: 'anonymous',

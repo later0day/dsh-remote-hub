@@ -1,35 +1,38 @@
 # dsh-remote-hub
 
-Phase-1 DSH plugin for outbound-only remote hosts. It adds an authenticated WSS
-control route and contributes host enrollment/status/revocation tools to the
-existing `dsh-mcp-workspace` platform endpoint.
+External DSH plugin for managing remote machines over outbound WebSocket connections. A remote machine runs `dsh-remote-daemon`; the hub keeps enrollment, host state, command/file/terminal routing, remote-project integration, and browser UI inside the DSH plugin boundary. No DSH core patch is required.
 
-This package is an external DSH plugin and changes no harness source. The only
-standalone counterpart is `dsh-remote-daemon` on the remote machine.
+[简体中文](README.zh-CN.md)
 
-## Current Phase-1 scope
+## Features
 
-- one-time, expiring enrollment tokens (only SHA-256 is stored)
-- daemon-generated Ed25519 device identity
-- challenge/response authentication on every WSS connection
-- stable device id, boot id and persisted connection generation
-- one live connection per device; a newer generation fences the old socket
-- application heartbeat and lease expiry
-- immediate revocation of a live device
-- host facts and capabilities visible through MCP
+- one-time expiring enrollment backed by a daemon-generated Ed25519 identity
+- outbound WSS connection, heartbeat/lease expiry, reconnect generations, fencing, and revocation
+- remote command execution with separated stdout/stderr and deadlines
+- paged file reads and atomic file writes using binary multiplexed channels
+- interactive PTY open, write, read, resize, and close operations
+- remote projects merged into the `dsh-mcp-workspace` project APIs
+- authenticated host inventory under **Settings → Remote connection** and on the blank Conversation home
+- a **New project** flow that selects either the standard local workspace picker or an online remote host and directory
 
-It does **not** execute shell/files yet. Those channels are Phase 2.
+The browser inventory shows online, offline, and revoked hosts with their label, hostname, OS/architecture, remote address, last heartbeat, fencing generation, device ID, and advertised capabilities. It refreshes every 15 seconds while mounted and preserves the last successful result when a refresh fails. The home card summarizes retained environments and shows up to three hosts with online hosts first; Settings remains the detailed management view.
 
-## MCP platform tools
+Remote creation validates that the selected host is online and the absolute directory exists under a configured `remoteRoots` entry before persisting it. The result is an MCP remote project for remote files, commands, and terminals. It is not a DSH core Workspace and cannot own a DSH conversation session; the plugin reuses the official Workspace picker for local projects because DSH currently has no external remote-Workspace provider seam.
 
-After loading this plugin behind `dsh-mcp-workspace`, `/mcp/_admin` gains:
+## Architecture
 
-- `create_host_enrollment`
-- `list_host_enrollments`
-- `cancel_host_enrollment`
-- `list_hosts`
-- `get_host`
-- `revoke_host`
+Only the daemon runs on the remote machine. The central control plane is this external DSH plugin:
+
+```text
+remote machine                         DSH host
+┌──────────────────┐ outbound WSS  ┌──────────────────────────────┐
+│ dsh-remote-daemon├───────────────►│ dsh-remote-hub plugin        │
+│ identity + exec  │ heartbeat      │ registry + MCP + browser UI  │
+│ files + PTY      │ binary mux     │ dsh-mcp-workspace extension  │
+└──────────────────┘                └──────────────────────────────┘
+```
+
+The WSS route uses `auth: anonymous` only to bypass browser-user authentication. The protocol then performs its own Ed25519 challenge/response device authentication, and DSH's Host/Origin fence still runs before upgrade.
 
 ## Configuration
 
@@ -38,25 +41,53 @@ After loading this plugin behind `dsh-mcp-workspace`, `/mcp/_admin` gains:
   config:
     routePath: /remote/v1
     publicWsUrl: wss://relay.example.com/remote/v1
+    storePath: /var/lib/dsh/remote-hub/state.json
+    remoteProjectStorePath: /var/lib/dsh/remote-hub/remote-projects.json
     heartbeatIntervalSeconds: 15
     leaseSeconds: 60
     enrollmentTtlSeconds: 600
+    execTimeoutSeconds: 90
+    browserPollSeconds: 15
+    browserRequestTimeoutSeconds: 10
+    remoteRoots:
+      - /srv/dsh-projects
 ```
 
-The WSS route uses `auth: anonymous` only to bypass browser-user auth; the
-protocol performs its own Ed25519 device authentication. DSH's Host/Origin
-fence still runs before the route.
+`remoteRoots` is required for command working directories, file paths, and remote projects. An empty list disables command/file/project routing. The hub checks paths lexically before dispatch, and the daemon canonicalizes them on the remote side. The daemon still runs with its operating-system user's permissions; this routing restriction is not an OS sandbox.
 
-## Security
+The plugin requires `dsh-mcp-workspace >=0.5.0 <0.6.0` for MCP and remote-project integration.
 
-- enrollment tokens are one-time and short-lived
-- private device keys never leave the daemon host
+## MCP tools
+
+The `dsh-mcp-workspace` admin endpoint gains:
+
+- lifecycle: `create_host_enrollment`, `list_host_enrollments`, `cancel_host_enrollment`, `list_hosts`, `get_host`, `revoke_host`
+- commands/files: `remote_exec`, `remote_read_file`, `remote_write_file`
+- terminals: `remote_terminal_open`, `remote_terminal_write`, `remote_terminal_read`, `remote_terminal_resize`, `remote_terminal_close`
+- projects: `create_remote_project`, `list_remote_projects`, `delete_remote_project`
+
+Remote projects are also merged into the existing `list_projects`, `project_info`, `read_file`, and `list_files` platform operations. DSH conversation sessions remain local; use the remote command or terminal tools for work on a remote project.
+
+## Browser API
+
+- `GET /plugins/dsh-remote-hub/hosts` lists the retained host inventory for the authenticated owner principal. Owner-authenticated `HEAD` is also supported by this resource route.
+- `GET /plugins/dsh-remote-hub/projects` returns registered remote projects and configured roots to the owner principal.
+- `POST /plugins/dsh-remote-hub/projects/create` validates and creates a remote project for the owner principal. It accepts JSON `{ "hostId", "remotePath", "title"? }` and limits request bodies to 32 KiB.
+
+Responses use `Cache-Control: no-store`; host responses do not expose enrollment secrets or private keys. The hub persists each host's last heartbeat and remote address so they remain visible while it is offline. The daemon WSS route remains independently device-authenticated.
+
+## Security notes
+
+- enrollment tokens are one-time and short-lived; only their SHA-256 digest is stored
+- private device keys never leave the daemon machine
 - the MCP admin token is never sent to a daemon
-- permanent device authentication is key-based, not a bearer enrollment token
+- reconnect generations fence stale sockets
 - revocation closes the active connection and blocks reconnect
-- malformed frames and stale generations fail closed
+- malformed frames, unknown streams, stale generations, and paths outside configured roots fail closed
 
 ## Development
+
+Use the supported Node version declared in `package.json`:
 
 ```bash
 pnpm install
@@ -64,3 +95,11 @@ pnpm typecheck
 pnpm test
 pnpm build
 ```
+
+Run all live suites against a staging profile:
+
+```bash
+node scripts/regression.mjs http://127.0.0.1:3081/mcp /path/to/admin.token
+```
+
+The regression runner covers identity/enrollment, exec, files, PTY, and remote projects. Set `E2E_REMOTE_ROOT` when the staging profile uses a different writable configured root.

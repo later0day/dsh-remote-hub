@@ -3,7 +3,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { ResolvedConfig } from '../src/config.ts'
+import { RemoteHub } from '../src/hub.ts'
 import { RemoteHubStore } from '../src/store.ts'
+
+const HUB_CONFIG: ResolvedConfig = {
+  routePath: '/remote/v1', enrollmentTtlSeconds: 600, helloTimeoutSeconds: 10,
+  heartbeatIntervalSeconds: 15, leaseSeconds: 60, maxPayloadBytes: 1024 * 1024,
+  remoteRoots: [], execTimeoutSeconds: 90,
+  browserPollSeconds: { get: () => 15 },
+  browserRequestTimeoutSeconds: { get: () => 10 },
+}
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -34,9 +44,28 @@ describe('RemoteHubStore', () => {
     expect(f.store.listEnrollments()).toHaveLength(0)
     expect(() => f.store.registerHost(issued.token, id.publicKeyPem, id.facts)).toThrow(/invalid or expired/u)
 
-    const active = f.store.activateHost(host.id, id.publicKeyPem, { ...id.facts, bootId: 'boot-2' })
-    expect(active.connectionGeneration).toBe(2)
-    expect(new RemoteHubStore(f.path).getHost(host.id)?.bootId).toBe('boot-2')
+    const active = f.store.activateHost(host.id, id.publicKeyPem, { ...id.facts, bootId: 'boot-2' }, {
+      lastHeartbeatAt: '2027-01-15T07:59:00.000Z',
+      remoteAddress: '198.51.100.6',
+    })
+    expect(active).toMatchObject({
+      connectionGeneration: 2,
+      lastHeartbeatAt: '2027-01-15T07:59:00.000Z',
+      remoteAddress: '198.51.100.6',
+    })
+    f.store.recordHostSeen(host.id, '2027-01-15T08:00:00.000Z', '198.51.100.7')
+    expect(new RemoteHubStore(f.path).getHost(host.id)).toMatchObject({
+      bootId: 'boot-2',
+      lastHeartbeatAt: '2027-01-15T08:00:00.000Z',
+      remoteAddress: '198.51.100.7',
+    })
+    const hub = new RemoteHub(f.store, HUB_CONFIG, { info: () => undefined, warn: () => undefined })
+    expect(hub.getHost(host.id)).toMatchObject({
+      state: 'offline',
+      lastHeartbeatAt: '2027-01-15T08:00:00.000Z',
+      remoteAddress: '198.51.100.7',
+    })
+    hub.close()
 
     f.store.revokeHost(host.id, 'test')
     expect(() => f.store.activateHost(host.id, id.publicKeyPem, id.facts)).toThrow(/revoked/u)

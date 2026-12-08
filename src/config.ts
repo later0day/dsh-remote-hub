@@ -1,4 +1,6 @@
 /** Configuration for the remote-host WSS control plane. */
+import { posix } from 'node:path'
+import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
 export interface Config {
@@ -21,6 +23,10 @@ export interface Config {
   execTimeoutSeconds: number
   /** Remote-project registry store; defaults to $DSH_HOME/remote-hub/remote-projects.json. */
   remoteProjectStorePath?: string
+  /** Browser inventory refresh interval. */
+  browserPollSeconds: Volatile<number>
+  /** Browser inventory request deadline. */
+  browserRequestTimeoutSeconds: Volatile<number>
 }
 
 export const Config = z.object({
@@ -35,6 +41,8 @@ export const Config = z.object({
   remoteRoots: z.array(z.string()).default([]),
   execTimeoutSeconds: z.natural().min(5).default(90),
   remoteProjectStorePath: z.string(),
+  browserPollSeconds: z.natural().min(5).default(15).volatile(),
+  browserRequestTimeoutSeconds: z.natural().min(1).default(10).volatile(),
 })
 
 export interface ResolvedConfig extends Config {
@@ -49,13 +57,13 @@ export interface ResolvedConfig extends Config {
   remoteProjectStorePath?: string
 }
 
-/** Lexical POSIX containment used before dispatch; the daemon canonicalizes on the remote side. */
+/** Normalized lexical POSIX containment used before the daemon performs canonical checks. */
 export function underRoot(roots: readonly string[], path: string): boolean {
-  if (roots.length === 0) return false
-  if (!path.startsWith('/')) return false
-  const target = path.replace(/\/+$/u, '')
+  if (roots.length === 0 || !path.startsWith('/')) return false
+  const target = posix.normalize(path)
   return roots.some(root => {
-    const base = root.replace(/\/+$/u, '')
-    return target === base || target.startsWith(`${base}/`)
+    if (!root.startsWith('/')) return false
+    const base = posix.normalize(root)
+    return base === '/' || target === base || target.startsWith(`${base}/`)
   })
 }

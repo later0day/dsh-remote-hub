@@ -20,6 +20,8 @@ export interface HostRecord extends DaemonFacts {
   readonly createdAt: string
   readonly updatedAt: string
   readonly connectionGeneration: number
+  readonly lastHeartbeatAt?: string
+  readonly remoteAddress?: string
   readonly revokedAt?: string
   readonly revokedReason?: string
 }

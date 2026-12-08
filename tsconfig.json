@@ -9,9 +9,10 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
+    "jsx": "react-jsx",
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node", "react"]
   },
   "include": ["src", "tests", "tsdown.config.ts"]
 }

@@ -8,6 +8,19 @@ import type { DaemonFacts, EnrollmentRecord, EnrollmentView, HostRecord, HubStor
 
 const EMPTY: HubStoreData = { version: 1, hosts: [], enrollments: [] }
 
+interface HostSeen {
+  readonly lastHeartbeatAt: string
+  readonly remoteAddress?: string
+}
+
+function seenFields(seen: HostSeen | undefined) {
+  if (seen === undefined) return {}
+  return {
+    lastHeartbeatAt: seen.lastHeartbeatAt,
+    ...(seen.remoteAddress === undefined ? {} : { remoteAddress: seen.remoteAddress }),
+  }
+}
+
 export function defaultHubStorePath(): string {
   return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'remote-hub', 'state.json')
 }
@@ -85,7 +98,7 @@ export class RemoteHubStore {
   }
 
   /** Consume an enrollment and create a device identity in one durable write. */
-  registerHost(token: string, publicKeyPem: string, facts: DaemonFacts): HostRecord {
+  registerHost(token: string, publicKeyPem: string, facts: DaemonFacts, seen?: HostSeen): HostRecord {
     const now = this.now()
     const enrollment = this.data.enrollments.find(row => new Date(row.expiresAt).getTime() > now && equalHash(row.tokenSha256, token))
     if (enrollment === undefined) throw new Error('invalid or expired enrollment token')
@@ -98,6 +111,7 @@ export class RemoteHubStore {
       id: randomUUID(), label: enrollment.label,
       publicKeyPem, publicKeySha256: keyHash,
       ...facts,
+      ...seenFields(seen),
       capabilities: [...new Set(facts.capabilities)].sort(),
       createdAt: at, updatedAt: at, connectionGeneration: 1,
     }
@@ -111,15 +125,30 @@ export class RemoteHubStore {
   }
 
   /** Authenticate and advance the fencing generation for an existing host. */
-  activateHost(id: string, publicKeyPem: string, facts: DaemonFacts): HostRecord {
+  activateHost(id: string, publicKeyPem: string, facts: DaemonFacts, seen?: HostSeen): HostRecord {
     const current = this.getHost(id)
     if (current === undefined) throw new Error('unknown device')
     if (current.revokedAt !== undefined) throw new Error('device is revoked')
     if (current.publicKeySha256 !== publicKeySha256(publicKeyPem)) throw new Error('device public key does not match enrollment')
     const updated: HostRecord = {
       ...current, ...facts,
+      ...seenFields(seen),
       capabilities: [...new Set(facts.capabilities)].sort(),
       connectionGeneration: current.connectionGeneration + 1,
+      updatedAt: new Date(this.now()).toISOString(),
+    }
+    this.replaceHost(updated)
+    return updated
+  }
+
+  /** Persist the most recent connection facts for offline inventory. */
+  recordHostSeen(id: string, lastHeartbeatAt: string, remoteAddress?: string): HostRecord {
+    const current = this.getHost(id)
+    if (current === undefined) throw new Error(`unknown host ${id}`)
+    const updated: HostRecord = {
+      ...current,
+      lastHeartbeatAt,
+      ...(remoteAddress === undefined ? {} : { remoteAddress }),
       updatedAt: new Date(this.now()).toISOString(),
     }
     this.replaceHost(updated)
