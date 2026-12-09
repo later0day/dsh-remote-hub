@@ -64,7 +64,6 @@ export function RemoteHostsHome({
   const localAnchor = useRef<HTMLButtonElement>(null)
 
   const onlineHosts = useMemo(() => snapshot.hosts.filter(host => host.state === 'online'), [snapshot.hosts])
-  const activeHosts = useMemo(() => snapshot.hosts.filter(host => host.state !== 'revoked'), [snapshot.hosts])
   const selectedProject = projects.projects.find(project => project.id === selectedProjectId)
   const previewProject = projects.projects.find(project => project.id === previewProjectId) ?? projects.projects[0]
   const hostById = useMemo(() => new Map(snapshot.hosts.map(host => [host.id, host])), [snapshot.hosts])
@@ -164,56 +163,32 @@ export function RemoteHostsHome({
     }
   }
 
-  const compactHosts = activeHosts.slice(0, 2)
-  const hiddenHostCount = Math.max(0, snapshot.hosts.length - compactHosts.length)
+  const selectedHost = selectedProject === undefined ? undefined : hostById.get(selectedProject.hostId)
+  const entryState = selectedProject?.connectionState === 'online'
+    ? 'done'
+    : selectedProject?.connectionState === 'revoked'
+      ? 'error'
+      : snapshot.status === 'loading' ? 'ongoing' : 'idle'
+  const entrySubtitle = selectedProject === undefined
+    ? projectsError
+      ? t('projectsLoadFailedShort')
+      : t('remoteEntrySummary', { online: onlineHosts.length, projects: projects.projects.length })
+    : t('selectedRemoteSummary', {
+        host: selectedHost?.label ?? shortId(selectedProject.hostId),
+        state: t(selectedProject.connectionState),
+      })
 
   return <div className={css.wrapper}>
     {children}
-    {hero && dialogMode === null && <aside className={css.dashboard} aria-label={t('dashboardTitle')}>
-      <header className={css.dashboardHeader}>
-        <div className={css.dashboardTitleGroup}>
-          <span className={css.remoteGlyph} aria-hidden="true">⌁</span>
-          <div>
-            <h2 className={css.dashboardTitle}>{t('dashboardTitle')}</h2>
-            <p className={css.dashboardSummary}>{t('dashboardSummary', { online: onlineHosts.length, total: snapshot.hosts.length })}</p>
-          </div>
-        </div>
-        <Button variant="ghost" size="sm" onClick={() => { openProjects() }}>
-          {t('remoteProjects')}
-        </Button>
-      </header>
-
-      <div className={css.dashboardBody}>
-        {snapshot.status === 'loading' && snapshot.hosts.length === 0
-          ? <p className={css.dashboardMessage}>{t('loading')}</p>
-          : snapshot.hosts.length === 0
-            ? <p className={css.dashboardMessage}>{t('dashboardEmpty')}</p>
-            : <div className={css.hostList}>
-                {compactHosts.map(host => <div className={css.hostRow} key={host.id}>
-                  <StateDot state={host.state === 'online' ? 'done' : 'idle'} size={8} />
-                  <span className={css.hostLabel}>{host.label}</span>
-                  <span className={css.hostPlatform}>{host.os}/{host.arch}</span>
-                  <span className={css.stateLabel}>{t(host.state)}</span>
-                </div>)}
-              </div>}
-
-        {selectedProject && <button className={css.selectedProject} type="button" onClick={() => { openProjects(selectedProject.id) }}>
-          <span className={css.selectedProjectCopy}>
-            <span className={css.selectedEyebrow}>{t('selectedRemoteProject')}</span>
-            <strong>{selectedProject.title}</strong>
-            <code>{selectedProject.remotePath}</code>
-          </span>
-          <Tag tone={stateTone(selectedProject.connectionState)}>{t(selectedProject.connectionState)}</Tag>
-        </button>}
-
-        <footer className={css.dashboardFooter}>
-          <button className={css.projectCountButton} type="button" onClick={() => { openProjects() }}>
-            {projectsError ? t('projectsLoadFailedShort') : t('remoteProjectCount', { count: projects.projects.length })}
-          </button>
-          {hiddenHostCount > 0 && <span>{t('moreHosts', { count: hiddenHostCount })}</span>}
-          <Button variant="outline" size="sm" onClick={openCreate}>{t('newProject')}</Button>
-        </footer>
-      </div>
+    {hero && dialogMode === null && <aside className={css.remoteEntry} aria-label={t('remoteProjects')}>
+      <button className={css.remoteEntryMain} type="button" onClick={() => { openProjects(selectedProject?.id) }}>
+        <StateDot state={entryState} size={8} />
+        <span className={css.remoteEntryCopy}>
+          <strong>{selectedProject?.title ?? t('remoteProjects')}</strong>
+          <small>{entrySubtitle}</small>
+        </span>
+      </button>
+      <Button variant="ghost" size="sm" onClick={openCreate}>{t('newProject')}</Button>
     </aside>}
 
     <Modal
