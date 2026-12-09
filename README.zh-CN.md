@@ -37,6 +37,28 @@
 
 WSS 路由使用 `auth: anonymous` 只是为了绕过浏览器用户认证；协议随后会执行 Ed25519 挑战/响应设备认证。升级连接前仍会经过 DSH 的 Host/Origin 防护。
 
+## 远程主机上线
+
+正式产品的接入约定是一条命令：
+
+```sh
+curl -fsSL https://dsh.example/remote/install.sh | bash -s -- \
+  --token "$ONE_TIME_ENROLLMENT_TOKEN" \
+  --label "ecs-prod-01"
+```
+
+安装器必须自动识别 Linux/macOS 和 x64/arm64，安装并校验 daemon 包，按需配置信任的私有 CA，执行一次注册，并安装平台原生保活服务。Linux 使用 systemd；有用户登录的 Mac 使用用户级 LaunchAgent；无人值守 Mac 使用系统级 LaunchDaemon。安装脚本初始化完成后退出：systemd/launchd 负责进程恢复和开机/登录自启，daemon 自己负责心跳和 WSS 断线重连。
+
+当前未发布的 `0.1.0` 开发构建尚未提供公网安装端点。在端点发布前，应按 `dsh-remote-daemon` README 中记录的 Linux/macOS 完整手动流程部署。不得长期使用 `curl -k`，也不得关闭 Node TLS 校验。
+
+通过 MCP 管理工具生成一次性令牌：
+
+```json
+create_host_enrollment({ "label": "ecs-prod-01", "ttlSeconds": 600 })
+```
+
+推荐项目根目录：Linux 使用 `/srv/dsh-projects`，用户级 Mac 使用 `~/DSHProjects`，无人值守 Mac 使用 `/Users/Shared/DSHProjects`。远程主机实际使用的每个根目录都必须同时出现在本插件的 `remoteRoots` 配置中。
+
 ## 配置
 
 ```yaml

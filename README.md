@@ -37,6 +37,28 @@ remote machine                         DSH host
 
 The WSS route uses `auth: anonymous` only to bypass browser-user authentication. The protocol then performs its own Ed25519 challenge/response device authentication, and DSH's Host/Origin fence still runs before upgrade.
 
+## Remote-host onboarding
+
+The production onboarding contract is a one-command installer:
+
+```sh
+curl -fsSL https://dsh.example/remote/install.sh | bash -s -- \
+  --token "$ONE_TIME_ENROLLMENT_TOKEN" \
+  --label "ecs-prod-01"
+```
+
+The installer must detect Linux/macOS and x64/arm64, install and verify the daemon package, configure private-CA trust when needed, enroll once, and install the native supervisor. Linux uses systemd; an interactive Mac uses a per-user LaunchAgent; an unattended Mac uses a system LaunchDaemon. The installer exits after initialization: systemd/launchd handles process recovery and boot/login startup, while the daemon handles heartbeat and WSS reconnection.
+
+The installer endpoint is not yet published in the unpublished `0.1.0` development build. Until it is available, follow the complete manual Linux and macOS procedures in the `dsh-remote-daemon` README. Do not use a permanent `curl -k` or disable Node TLS verification.
+
+Create the single-use token with the MCP admin tool:
+
+```json
+create_host_enrollment({ "label": "ecs-prod-01", "ttlSeconds": 600 })
+```
+
+Recommended roots are `/srv/dsh-projects` for Linux, `~/DSHProjects` for a user Mac, and `/Users/Shared/DSHProjects` for an unattended Mac. Every root used by a remote host must also appear in this plugin's `remoteRoots` configuration.
+
 ## Configuration
 
 ```yaml
