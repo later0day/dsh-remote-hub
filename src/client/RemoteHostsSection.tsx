@@ -35,6 +35,8 @@ export function RemoteHostsSection({ t, useRemoteHosts, refresh }: RemoteHostsSe
     return result
   }, { online: 0, offline: 0, revoked: 0 })
   const initialLoading = snapshot.status === 'idle' || snapshot.status === 'loading'
+  const activeHosts = snapshot.hosts.filter(host => host.state !== 'revoked')
+  const revokedHosts = snapshot.hosts.filter(host => host.state === 'revoked')
   const timestampFormatter = new Intl.DateTimeFormat(t('time.locale'), {
     dateStyle: 'short',
     timeStyle: 'medium',
@@ -70,9 +72,17 @@ export function RemoteHostsSection({ t, useRemoteHosts, refresh }: RemoteHostsSe
       ? <SkeletonList />
       : snapshot.hosts.length === 0
         ? snapshot.status === 'error' ? null : <div className={css.empty}>{t('empty')}</div>
-        : <div className={css.hosts}>
-            {snapshot.hosts.map(host => <HostCard key={host.id} host={host} t={t} timestampFormatter={timestampFormatter} />)}
-          </div>}
+        : <>
+            {activeHosts.length > 0 && <div className={css.hosts}>
+              {activeHosts.map(host => <HostCard key={host.id} host={host} t={t} timestampFormatter={timestampFormatter} />)}
+            </div>}
+            {revokedHosts.length > 0 && <details className={css.revokedGroup} open={activeHosts.length === 0 || undefined}>
+              <summary>{t('revokedHosts', { count: revokedHosts.length })}</summary>
+              <div className={css.hosts}>
+                {revokedHosts.map(host => <HostCard key={host.id} host={host} t={t} timestampFormatter={timestampFormatter} />)}
+              </div>
+            </details>}
+          </>}
   </section>
 }
 
@@ -93,21 +103,25 @@ function HostCard({ host, t, timestampFormatter }: {
       </div>
       <span className={css.generation} title={t('generation')}><Tag tone="neutral">#{host.generation}</Tag></span>
     </header>
+    <p className={css.hostSummary}>{host.hostname} · {host.os}/{host.arch}</p>
     <dl className={css.details}>
-      <Detail label={t('hostname')} value={host.hostname} />
-      <Detail label={t('platform')} value={`${host.os} · ${host.arch}`} />
       <Detail label={t('address')} value={host.remoteAddress ?? t('never')} />
       <Detail label={t('heartbeat')} value={<Timestamp value={host.lastHeartbeatAt} empty={t('never')} formatter={timestampFormatter} />} />
-      <Detail label={t('deviceId')} value={<code>{host.id}</code>} />
     </dl>
-    <div className={css.capabilities}>
-      <span className={css.capabilitiesLabel}>{t('capabilities')}</span>
-      <div className={css.tags}>
-        {host.capabilities.length === 0
-          ? <span className={css.muted}>{t('none')}</span>
-          : host.capabilities.map(capability => <Tag key={capability} tone="neutral" className={css.tag}>{capability}</Tag>)}
+    <details className={css.technicalDetails}>
+      <summary>{t('technicalDetails')}</summary>
+      <dl className={css.details}>
+        <Detail label={t('deviceId')} value={<code>{host.id}</code>} />
+      </dl>
+      <div className={css.capabilities}>
+        <span className={css.capabilitiesLabel}>{t('capabilities')}</span>
+        <div className={css.tags}>
+          {host.capabilities.length === 0
+            ? <span className={css.muted}>{t('none')}</span>
+            : host.capabilities.map(capability => <Tag key={capability} tone="neutral" className={css.tag}>{capability}</Tag>)}
+        </div>
       </div>
-    </div>
+    </details>
   </article>
 }
 
