@@ -12,12 +12,15 @@ External DSH plugin for managing remote machines over outbound WebSocket connect
 - paged file reads and atomic file writes using binary multiplexed channels
 - interactive PTY open, write, read, resize, and close operations
 - remote projects merged into the `dsh-mcp-workspace` project APIs
+- native DSH Workspace identities for remote projects, with Agent file and shell tools routed over WSS
 - authenticated host inventory under **Settings → Remote connection** and on the blank Conversation home
-- a **New project** flow that selects either the standard local workspace picker or an online remote host and directory
+- a **New project** flow that selects either the standard local Workspace picker or an online remote host and directory
 
 The browser inventory shows online, offline, and revoked hosts with their label, hostname, OS/architecture, remote address, last heartbeat, fencing generation, device ID, and advertised capabilities. It refreshes every 15 seconds while mounted and preserves the last successful result when a refresh fails. The home card summarizes retained environments and shows up to three hosts with online hosts first; Settings remains the detailed management view.
 
-Remote creation validates that the selected host is online and the absolute directory exists under a configured `remoteRoots` entry before persisting it. The result is an MCP remote project for remote files, commands, and terminals. It is not a DSH core Workspace and cannot own a DSH conversation session; the plugin reuses the official Workspace picker for local projects because DSH currently has no external remote-Workspace provider seam.
+Remote creation validates that the selected host is online and the absolute directory exists under a configured `remoteRoots` entry before persisting it. The plugin then registers a durable local placeholder as a native DSH Workspace and stores the remote binding inside that placeholder. Opening the project uses normal DSH Workspace and Session navigation, while Agent-scoped replacements route `read`, `write`, `edit`, `glob`, `grep`, and `bash` to the bound remote directory. Ordinary local Workspaces keep their native local tools.
+
+Remote Workspaces currently use Standard agent mode. Browser openings request Standard explicitly, blank Sessions created while a remote Workspace is active are changed from PTC to Standard before their first turn, and explicit MCP requests for remote PTC mode are rejected. PTC remains unavailable until its runtime can execute on the remote host rather than against the local placeholder. The Agent `read` and `edit` replacements currently reject individual files larger than 32 MiB; the lower-level `remote_read_file` operation remains byte-paged.
 
 ## Architecture
 
@@ -64,9 +67,9 @@ The `dsh-mcp-workspace` admin endpoint gains:
 - lifecycle: `create_host_enrollment`, `list_host_enrollments`, `cancel_host_enrollment`, `list_hosts`, `get_host`, `revoke_host`
 - commands/files: `remote_exec`, `remote_read_file`, `remote_write_file`
 - terminals: `remote_terminal_open`, `remote_terminal_write`, `remote_terminal_read`, `remote_terminal_resize`, `remote_terminal_close`
-- projects: `create_remote_project`, `list_remote_projects`, `delete_remote_project`
+- projects: `create_remote_project`, `list_remote_projects`; lifecycle-aware deletion uses the existing `delete_project` tool
 
-Remote projects are also merged into the existing `list_projects`, `project_info`, `read_file`, and `list_files` platform operations. DSH conversation sessions remain local; use the remote command or terminal tools for work on a remote project.
+Remote projects are also merged into the existing `list_projects`, `project_info`, `read_file`, and `list_files` platform operations. Session operations including `create_session`, `send_message`, `get_status`, `wait_for_result`, and transcript reads use the project's native Workspace identity. In Standard mode, the Session's core file tools and shell commands execute against the remote binding; explicit remote PTC requests fail closed.
 
 ## Browser API
 
@@ -102,4 +105,10 @@ Run all live suites against a staging profile:
 node scripts/regression.mjs http://127.0.0.1:3081/mcp /path/to/admin.token
 ```
 
-The regression runner covers identity/enrollment, exec, files, PTY, and remote projects. Set `E2E_REMOTE_ROOT` when the staging profile uses a different writable configured root.
+The regression runner covers identity/enrollment, exec, files, PTY, and remote projects. The native Workspace acceptance runner additionally proves Session routing and local-placeholder isolation:
+
+```bash
+node scripts/e2e-native-workspace.mjs http://127.0.0.1:3081/mcp /path/to/admin.token /path/to/daemon-state.json
+```
+
+Set `E2E_REMOTE_ROOT` when the staging profile uses a different writable configured root.

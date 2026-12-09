@@ -12,12 +12,15 @@
 - 通过二进制多路复用通道分页读取文件、原子写入文件
 - 交互式 PTY：打开、写入、读取、调整大小和关闭
 - 将远程项目合并到 `dsh-mcp-workspace` 项目 API
+- 为远程项目提供原生 DSH 工作区标识，并通过 WSS 路由 Agent 文件与 Shell 工具
 - 在 **设置 → 远程连接** 和空白对话首页显示需要登录才能访问的主机列表
 - **新建项目** 可选择官方本地工作区选择器，或选择在线远程主机和目录
 
 浏览器列表会显示在线、离线和已撤销状态，以及标签、主机名、系统/架构、远程地址、最后心跳、隔离代次、设备 ID 和能力。页面挂载期间每 15 秒刷新一次；刷新失败时会保留最后一次成功获取的数据。首页卡片汇总已保留的环境，在线主机优先并最多显示三台；设置页仍是详细管理界面。
 
-创建远程项目时，插件会先确认所选主机在线，并验证绝对目录存在于配置的 `remoteRoots` 中，再持久化项目。该结果是供远程文件、命令和终端使用的 MCP 远程项目，不是 DSH 核心工作区，也不能承载 DSH 对话会话。由于 DSH 当前没有外部远程工作区 provider 接口，本地项目继续复用官方工作区选择器。
+创建远程项目时，插件会先确认所选主机在线，并验证绝对目录存在于配置的 `remoteRoots` 中，再持久化项目。随后，插件把一个持久化的本地占位目录注册为原生 DSH 工作区，并在占位目录内保存远程绑定。打开项目仍使用 DSH 原生工作区和会话导航；Agent 级工具替换会把 `read`、`write`、`edit`、`glob`、`grep` 和 `bash` 路由到绑定的远程目录。普通本地工作区继续使用原生本地工具。
+
+远程工作区当前使用标准 Agent 模式。浏览器打开时会明确选择标准模式；在远程工作区中创建的空白 PTC 会话会在第一轮开始前切换为标准模式；MCP 明确请求远程 PTC 模式时会直接拒绝。在 PTC 运行时能够在远程主机执行、而不是访问本地占位目录之前，远程工作区不会启用 PTC。Agent 的 `read` 和 `edit` 替换工具当前会拒绝大于 32 MiB 的单个文件；底层 `remote_read_file` 操作仍支持按字节分页读取。
 
 ## 架构
 
@@ -64,9 +67,9 @@ MCP 和远程项目集成要求 `dsh-mcp-workspace >=0.5.0 <0.6.0`。
 - 生命周期：`create_host_enrollment`、`list_host_enrollments`、`cancel_host_enrollment`、`list_hosts`、`get_host`、`revoke_host`
 - 命令/文件：`remote_exec`、`remote_read_file`、`remote_write_file`
 - 终端：`remote_terminal_open`、`remote_terminal_write`、`remote_terminal_read`、`remote_terminal_resize`、`remote_terminal_close`
-- 项目：`create_remote_project`、`list_remote_projects`、`delete_remote_project`
+- 项目：`create_remote_project`、`list_remote_projects`；具备生命周期处理的删除操作使用现有 `delete_project` 工具
 
-远程项目还会合并到现有 `list_projects`、`project_info`、`read_file` 和 `list_files` 平台操作中。DSH 对话会话仍在本机运行；操作远程项目时请使用远程命令或终端工具。
+远程项目还会合并到现有 `list_projects`、`project_info`、`read_file` 和 `list_files` 平台操作中。`create_session`、`send_message`、`get_status`、`wait_for_result` 和对话记录读取等会话操作会使用项目的原生工作区标识。在标准模式下，会话的核心文件工具和 Shell 命令会对远程绑定执行；明确请求远程 PTC 模式时会安全拒绝。
 
 ## 浏览器 API
 
@@ -102,4 +105,10 @@ pnpm build
 node scripts/regression.mjs http://127.0.0.1:3081/mcp /path/to/admin.token
 ```
 
-回归脚本覆盖身份/注册、命令执行、文件、PTY 和远程项目。若预发布配置使用其他可写根目录，请设置 `E2E_REMOTE_ROOT`。
+回归脚本覆盖身份/注册、命令执行、文件、PTY 和远程项目。原生工作区验收脚本还会验证会话路由和本地占位目录隔离：
+
+```bash
+node scripts/e2e-native-workspace.mjs http://127.0.0.1:3081/mcp /path/to/admin.token /path/to/daemon-state.json
+```
+
+若预发布配置使用其他可写根目录，请设置 `E2E_REMOTE_ROOT`。

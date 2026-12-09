@@ -13,6 +13,8 @@ export interface RemoteProjectBrowserView {
   readonly hostId: string
   readonly remotePath: string
   readonly createdAt: string
+  /** Native DSH Workspace registered for this remote directory. */
+  readonly workspaceId: string
   readonly connectionState: 'online' | 'offline' | 'revoked'
 }
 

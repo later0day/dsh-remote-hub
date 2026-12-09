@@ -62,8 +62,12 @@ export function apply(ctx: Context, config: SyncedConfig<Config>): void {
       hooks: { remoteHosts: controller.source },
       listRemoteProjects,
       createRemoteProject,
-      openLocalWorkspace: async (workspaceId: Parameters<WorkspacePickerInput['onPick']>[0]) => {
-        await ctx.uiWorkspace.openWorkspace(workspaceId)
+      openWorkspace: async (workspaceId: string, agentPreset?: string) => {
+        await ctx.uiWorkspace.openWorkspace(
+          workspaceId as Parameters<WorkspacePickerInput['onPick']>[0],
+          undefined,
+          agentPreset === undefined ? undefined : { agentPreset },
+        )
       },
     }),
   }, RemoteHostsHome))

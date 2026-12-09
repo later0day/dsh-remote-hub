@@ -30,6 +30,7 @@ function parseProject(value: unknown): RemoteProjectBrowserView {
     hostId: requiredString(value, 'hostId'),
     remotePath: requiredString(value, 'remotePath'),
     createdAt: requiredString(value, 'createdAt'),
+    workspaceId: requiredString(value, 'workspaceId'),
     connectionState,
   }
 }

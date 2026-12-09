@@ -1,6 +1,5 @@
 /** Dashboard inventory and project picker for remote environments. */
 import { Button, Input, Modal, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { WorkspacePickerInput } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CreateRemoteProjectRequest, RemoteProjectBrowserView, RemoteProjectsApiResponse } from '../projectsApi.ts'
@@ -17,7 +16,7 @@ export interface RemoteHostsHomeInjected {
   readonly hooks: { readonly remoteHosts: RemoteHostsSource }
   readonly listRemoteProjects: (signal?: AbortSignal) => Promise<RemoteProjectsApiResponse>
   readonly createRemoteProject: (input: CreateRemoteProjectRequest, signal?: AbortSignal) => Promise<RemoteProjectBrowserView>
-  readonly openLocalWorkspace: (workspaceId: Parameters<WorkspacePickerInput['onPick']>[0]) => Promise<void>
+  readonly openWorkspace: (workspaceId: string, agentPreset?: string) => Promise<void>
 }
 
 type RemoteHostsHomeProps = PropsRuntime<'conversation.hero.frame'>
@@ -45,7 +44,7 @@ export function RemoteHostsHome({
   useRemoteHosts,
   listRemoteProjects,
   createRemoteProject,
-  openLocalWorkspace,
+  openWorkspace,
 }: RemoteHostsHomeProps) {
   const snapshot: RemoteHostsSnapshot = useRemoteHosts((state: RemoteHostsSnapshot) => state)
   const [projects, setProjects] = useState<RemoteProjectsApiResponse>(EMPTY_PROJECTS)
@@ -56,22 +55,28 @@ export function RemoteHostsHome({
   const [remotePath, setRemotePath] = useState('')
   const [title, setTitle] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [openingProjectId, setOpeningProjectId] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [created, setCreated] = useState<string | null>(null)
   const [localPickerOpen, setLocalPickerOpen] = useState(false)
   const [previewProjectId, setPreviewProjectId] = useState<string | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState(() => readSelectedRemoteProjectId())
   const localAnchor = useRef<HTMLButtonElement>(null)
+  const projectsRequestId = useRef(0)
 
   const onlineHosts = useMemo(() => snapshot.hosts.filter(host => host.state === 'online'), [snapshot.hosts])
   const selectedProject = projects.projects.find(project => project.id === selectedProjectId)
   const previewProject = projects.projects.find(project => project.id === previewProjectId) ?? projects.projects[0]
   const hostById = useMemo(() => new Map(snapshot.hosts.map(host => [host.id, host])), [snapshot.hosts])
+  const connectionState = (project: RemoteProjectBrowserView): RemoteProjectBrowserView['connectionState'] =>
+    hostById.get(project.hostId)?.state ?? project.connectionState
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
+    const requestId = projectsRequestId.current + 1
+    projectsRequestId.current = requestId
     try {
       const next = await listRemoteProjects(signal)
-      if (signal?.aborted) return
+      if (signal?.aborted || requestId !== projectsRequestId.current) return
       setProjects(next)
       setProjectsError(false)
       setRemotePath(current => current || next.remoteRoots[0] || '')
@@ -81,7 +86,8 @@ export function RemoteHostsHome({
         return null
       })
     } catch (error) {
-      if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+      if (signal?.aborted || requestId !== projectsRequestId.current
+        || (error instanceof DOMException && error.name === 'AbortError')) return
       setProjectsError(true)
     }
   }, [listRemoteProjects])
@@ -107,10 +113,24 @@ export function RemoteHostsHome({
     if (!onlineHosts.some(host => host.id === hostId)) setHostId(onlineHosts[0]!.id)
   }, [hostId, onlineHosts])
 
-  function selectProject(project: RemoteProjectBrowserView): void {
-    setSelectedProjectId(project.id)
-    writeSelectedRemoteProjectId(project.id)
-    setDialogMode(null)
+  async function openRemoteProject(project: RemoteProjectBrowserView): Promise<void> {
+    if (openingProjectId !== null) return
+    if (connectionState(project) !== 'online') {
+      setSubmitError(t('projectHostOffline'))
+      return
+    }
+    setOpeningProjectId(project.id)
+    setSubmitError(null)
+    try {
+      await openWorkspace(project.workspaceId, 'standard')
+      setSelectedProjectId(project.id)
+      writeSelectedRemoteProjectId(project.id)
+      setDialogMode(null)
+    } catch {
+      setSubmitError(t('projectOpenFailed'))
+    } finally {
+      setOpeningProjectId(null)
+    }
   }
 
   function openProjects(projectId?: string): void {
@@ -130,6 +150,17 @@ export function RemoteHostsHome({
     void loadProjects()
   }
 
+  async function openLocalWorkspace(workspaceId: string): Promise<void> {
+    setLocalPickerOpen(false)
+    setSubmitError(null)
+    try {
+      await openWorkspace(workspaceId)
+      setDialogMode(null)
+    } catch {
+      setSubmitError(t('localProjectOpenFailed'))
+    }
+  }
+
   async function submitRemoteProject(): Promise<void> {
     if (submitting) return
     if (!onlineHosts.some(host => host.id === hostId)) {
@@ -144,6 +175,7 @@ export function RemoteHostsHome({
     setSubmitError(null)
     try {
       const project = await createRemoteProject({ hostId, remotePath, title: title.trim() || undefined })
+      projectsRequestId.current += 1
       setProjects(current => ({
         ...current,
         projects: current.projects.some(item => item.id === project.id)
@@ -151,11 +183,17 @@ export function RemoteHostsHome({
           : [...current.projects, project],
       }))
       setPreviewProjectId(project.id)
-      setSelectedProjectId(project.id)
-      writeSelectedRemoteProjectId(project.id)
-      setCreated(t('projectCreatedAndSelected'))
-      setDialogMode('projects')
+      setCreated(t('projectCreatedAndOpening'))
       setTitle('')
+      try {
+        await openWorkspace(project.workspaceId, 'standard')
+        setSelectedProjectId(project.id)
+        writeSelectedRemoteProjectId(project.id)
+        setDialogMode(null)
+      } catch {
+        setSubmitError(t('projectOpenFailed'))
+        setDialogMode('projects')
+      }
     } catch {
       setSubmitError(t('projectCreateFailed'))
     } finally {
@@ -164,9 +202,9 @@ export function RemoteHostsHome({
   }
 
   const selectedHost = selectedProject === undefined ? undefined : hostById.get(selectedProject.hostId)
-  const entryState = selectedProject?.connectionState === 'online'
+  const entryState = selectedProject !== undefined && connectionState(selectedProject) === 'online'
     ? 'done'
-    : selectedProject?.connectionState === 'revoked'
+    : selectedProject !== undefined && connectionState(selectedProject) === 'revoked'
       ? 'error'
       : snapshot.status === 'loading' ? 'ongoing' : 'idle'
   const entrySubtitle = selectedProject === undefined
@@ -175,7 +213,7 @@ export function RemoteHostsHome({
       : t('remoteEntrySummary', { online: onlineHosts.length, projects: projects.projects.length })
     : t('selectedRemoteSummary', {
         host: selectedHost?.label ?? shortId(selectedProject.hostId),
-        state: t(selectedProject.connectionState),
+        state: t(connectionState(selectedProject)),
       })
 
   return <>
@@ -233,7 +271,7 @@ export function RemoteHostsHome({
                     </span>
                     <span className={css.projectRowMeta}>
                       {isSelected && <span className={css.selectedMark}>{t('selected')}</span>}
-                      <Tag tone={stateTone(project.connectionState)}>{t(project.connectionState)}</Tag>
+                      <Tag tone={stateTone(connectionState(project))}>{t(connectionState(project))}</Tag>
                     </span>
                   </button>
                 })}
@@ -261,10 +299,15 @@ export function RemoteHostsHome({
                   <strong>{t('remoteProjectScopeTitle')}</strong>
                   <p>{t('remoteProjectScope')}</p>
                 </div>
+                {submitError && <p className={css.formError}>{submitError}</p>}
                 <div className={css.projectActions}>
-                  <Button variant="ghost" onClick={() => { setDialogMode(null) }}>{t('cancel')}</Button>
-                  <Button variant="primary" onClick={() => { selectProject(previewProject) }} disabled={previewProject.id === selectedProjectId}>
-                    {previewProject.id === selectedProjectId ? t('selected') : t('selectRemoteProject')}
+                  <Button variant="ghost" onClick={() => { setDialogMode(null) }} disabled={openingProjectId !== null}>{t('cancel')}</Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => { void openRemoteProject(previewProject) }}
+                    disabled={openingProjectId !== null || previewProject.connectionState !== 'online'}
+                  >
+                    {openingProjectId === previewProject.id ? t('openingProject') : t('openRemoteProject')}
                   </Button>
                 </div>
               </>
@@ -287,11 +330,11 @@ export function RemoteHostsHome({
       }}
     >
       <div className={css.locationTabs} role="tablist" aria-label={t('projectLocation')}>
-        <button type="button" role="tab" aria-selected={locationMode === 'local'} data-active={locationMode === 'local' || undefined} onClick={() => { setLocationMode('local') }}>
+        <button type="button" role="tab" aria-selected={locationMode === 'local'} data-active={locationMode === 'local' || undefined} onClick={() => { setLocationMode('local'); setSubmitError(null) }}>
           <span>{t('local')}</span>
           <small>{t('localTabHint')}</small>
         </button>
-        <button type="button" role="tab" aria-selected={locationMode === 'remote'} data-active={locationMode === 'remote' || undefined} onClick={() => { setLocationMode('remote') }}>
+        <button type="button" role="tab" aria-selected={locationMode === 'remote'} data-active={locationMode === 'remote' || undefined} onClick={() => { setLocationMode('remote'); setSubmitError(null) }}>
           <span>{t('remote')}</span>
           <small>{t('remoteTabHint')}</small>
         </button>
@@ -304,13 +347,10 @@ export function RemoteHostsHome({
             {renderFactorySlot('workspace.picker', {
               open: localPickerOpen,
               anchorRef: localAnchor as RefObject<HTMLElement>,
-              onPick: (workspaceId) => {
-                setLocalPickerOpen(false)
-                setDialogMode(null)
-                void openLocalWorkspace(workspaceId)
-              },
+              onPick: (workspaceId) => { void openLocalWorkspace(String(workspaceId)) },
               onClose: () => { setLocalPickerOpen(false) },
             })}
+            {submitError && <p className={css.formError}>{submitError}</p>}
           </div>
         : <div className={css.remoteForm}>
             {projects.projects.length > 0 && <button className={css.existingProjectsLink} type="button" onClick={() => { openProjects() }}>

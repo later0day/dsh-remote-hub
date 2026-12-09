@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import type { ResolvedConfig } from '../src/config.ts'
 import type { RemoteHub } from '../src/hub.ts'
 import { RemoteProjectRegistry } from '../src/remoteProjects.ts'
 import type { HostView } from '../src/types.ts'
+import { RemoteWorkspaceBindings } from '../src/workspaceBindings.ts'
 
 const CONFIG: ResolvedConfig = {
   routePath: '/remote/v1', enrollmentTtlSeconds: 600, helloTimeoutSeconds: 10,
@@ -34,7 +35,31 @@ function fixture(host: HostView | null = ONLINE_HOST, exitCode = 0, canonicalPat
   const exec = vi.fn(async () => ({ exitCode, stdout: `${canonicalPath}\n`, stderr: '' }))
   const readFile = vi.fn(async () => ({ content: Buffer.from('safe').toString('base64'), bytes: 4, truncated: false }))
   const hub = { getHost, exec, readFile } as unknown as RemoteHub
-  return { registry: new RemoteProjectRegistry(hub, CONFIG, storePath), storePath, getHost, exec, readFile }
+  const workspaceByPath = new Map<string, { id: string }>()
+  const workspaces = {
+    resolveByPath: vi.fn(async (path: string) => workspaceByPath.get(path)),
+    create: vi.fn(async (path: string) => {
+      const workspace = { id: `workspace-${String(workspaceByPath.size + 1)}` }
+      workspaceByPath.set(path, workspace)
+      return workspace
+    }),
+    delete: vi.fn(async (id: string) => {
+      const entry = [...workspaceByPath].find(([, workspace]) => workspace.id === id)
+      if (entry === undefined) return false
+      workspaceByPath.delete(entry[0])
+      return true
+    }),
+  }
+  const bindings = new RemoteWorkspaceBindings(join(root, 'bindings'))
+  const registry = new RemoteProjectRegistry(
+    hub,
+    CONFIG,
+    workspaces,
+    storePath,
+    () => undefined,
+    bindings,
+  )
+  return { registry, storePath, getHost, exec, readFile, workspaces, bindings }
 }
 
 describe('RemoteProjectRegistry browser creation', () => {
@@ -44,13 +69,14 @@ describe('RemoteProjectRegistry browser creation', () => {
 
     expect(exec).toHaveBeenCalledWith(
       'host-1',
-      "if [ -d '/workspace/O'\\''Reilly' ]; then cd '/workspace/O'\\''Reilly' && pwd -P; else exit 1; fi",
+      expect.stringContaining("-- '/workspace/O'\\''Reilly' '/workspace'"),
     )
     expect(project).toMatchObject({
-      title: 'Docs', hostId: 'host-1', remotePath: "/workspace/O'Reilly", connectionState: 'online',
+      title: 'Docs', hostId: 'host-1', remotePath: "/workspace/O'Reilly",
+      workspaceId: 'workspace-1', connectionState: 'online',
     })
     expect(JSON.parse(readFileSync(storePath, 'utf8')).projects).toHaveLength(1)
-    expect(registry.browserViews()).toEqual([project])
+    expect(await registry.browserViews()).toEqual([project])
   })
 
   it('rejects unknown, offline, out-of-root, and missing directories', async () => {
@@ -73,17 +99,129 @@ describe('RemoteProjectRegistry browser creation', () => {
     await expect(duplicate.registry.createConnected('host-1', '/workspace/./app/')).rejects.toThrow(/already exists/u)
   })
 
+  it('accepts a canonical path beneath a symlinked configured root', async () => {
+    const { registry } = fixture(ONLINE_HOST, 0, '/srv/workspace/app')
+
+    await expect(registry.createConnected('host-1', '/workspace/app'))
+      .resolves.toMatchObject({ remotePath: '/srv/workspace/app' })
+  })
+
   it('rejects directories whose canonical path escapes the configured roots', async () => {
     await expect(
-      fixture(ONLINE_HOST, 0, '/etc').registry.createConnected('host-1', '/workspace/link'),
+      fixture(ONLINE_HOST, 73, '/etc').registry.createConnected('host-1', '/workspace/link'),
     ).rejects.toThrow(/outside the configured roots/u)
+  })
+
+  it('rolls back its placeholder and record when native Workspace creation fails', async () => {
+    const { registry, storePath, workspaces } = fixture()
+    workspaces.create.mockRejectedValueOnce(new Error('Workspace creation failed'))
+
+    await expect(registry.create('host-1', '/workspace/app')).rejects.toThrow(/Workspace creation failed/u)
+
+    expect(registry.list()).toEqual([])
+    expect(existsSync(storePath)).toBe(false)
+    expect(existsSync(String(workspaces.create.mock.calls[0]?.[0]))).toBe(false)
+  })
+
+  it('rolls back its native Workspace when project persistence fails', async () => {
+    const { registry, storePath, workspaces, bindings } = fixture()
+    mkdirSync(storePath)
+
+    await expect(registry.create('host-1', '/workspace/app')).rejects.toThrow()
+
+    const localPath = String(workspaces.create.mock.calls[0]?.[0])
+    expect(registry.list()).toEqual([])
+    expect(workspaces.delete).toHaveBeenCalledWith('workspace-1')
+    expect(existsSync(localPath)).toBe(false)
+    expect(bindings.resolve(localPath)).toBeUndefined()
+  })
+
+  it('removes the native Workspace and makes old Session cwd bindings fail closed', async () => {
+    const { registry, workspaces, bindings } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const localPath = bindings.pathFor(project.id)
+
+    expect(registry.bindingForCwd(localPath)?.projectId).toBe(project.id)
+    await expect(registry.delete(project.id)).resolves.toBe(true)
+
+    expect(workspaces.delete).toHaveBeenCalledWith(project.workspaceId)
+    expect(existsSync(localPath)).toBe(false)
+    expect(registry.bindingForCwd(localPath)).toBeUndefined()
+    expect(registry.get(project.id)).toBeUndefined()
+  })
+
+  it('deletes a native Workspace even when its placeholder was removed externally', async () => {
+    const { registry, workspaces, bindings } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const localPath = bindings.pathFor(project.id)
+    rmSync(localPath, { recursive: true, force: true })
+
+    await expect(registry.delete(project.id)).resolves.toBe(true)
+
+    expect(workspaces.resolveByPath).toHaveBeenCalledWith(localPath)
+    expect(workspaces.delete).toHaveBeenCalledWith(project.workspaceId)
+  })
+
+  it('keeps the project active when native Workspace cleanup fails', async () => {
+    const { registry, workspaces, bindings } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const localPath = bindings.pathFor(project.id)
+    workspaces.delete.mockResolvedValueOnce(false)
+
+    await expect(registry.delete(project.id)).rejects.toThrow(/could not be deleted/u)
+
+    expect(registry.get(project.id)?.id).toBe(project.id)
+    expect(registry.bindingForCwd(localPath)?.projectId).toBe(project.id)
+    expect(existsSync(localPath)).toBe(true)
+  })
+
+  it('rematerializes an active project when deletion persistence fails', async () => {
+    const { registry, storePath, workspaces, bindings } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const localPath = bindings.pathFor(project.id)
+    rmSync(storePath)
+    mkdirSync(storePath)
+
+    await expect(registry.delete(project.id)).rejects.toThrow()
+
+    expect(registry.get(project.id)?.id).toBe(project.id)
+    expect(bindings.resolve(localPath)?.projectId).toBe(project.id)
+    expect(workspaces.delete).not.toHaveBeenCalled()
+    expect(workspaces.create).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('remote project file backend', () => {
+  it('continues byte-paged reads instead of silently returning a truncated file', async () => {
+    const { registry, readFile } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const backend = await registry.service().getBackend(project.id)
+    readFile
+      .mockResolvedValueOnce({ content: Buffer.from('first\n').toString('base64'), bytes: 6, truncated: true })
+      .mockResolvedValueOnce({ content: Buffer.from('second\n').toString('base64'), bytes: 7, truncated: false })
+
+    await expect(backend?.readFile('notes.txt', 0, 10)).resolves.toMatchObject({
+      content: 'first\nsecond\n', size: 13, hasMore: false,
+    })
+    expect(readFile).toHaveBeenNthCalledWith(2, 'host-1', '/workspace/app/notes.txt', {
+      offset: 6, maxBytes: 512 * 1024, scope: '/workspace/app',
+    })
+  })
+
+  it('rejects binary and invalid UTF-8 remote files', async () => {
+    const { registry, readFile } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    const backend = await registry.service().getBackend(project.id)
+    readFile.mockResolvedValueOnce({ content: Buffer.from([0, 1]).toString('base64'), bytes: 2, truncated: false })
+    await expect(backend?.readFile('binary.dat', 0, 10)).rejects.toThrow(/looks binary/u)
+
+    readFile.mockResolvedValueOnce({ content: Buffer.from([0xff]).toString('base64'), bytes: 1, truncated: false })
+    await expect(backend?.readFile('invalid.txt', 0, 10)).rejects.toThrow(/not valid UTF-8/u)
+  })
+
   it('rejects relative and absolute paths that escape the project root', async () => {
     const { registry, readFile, exec } = fixture()
-    const project = registry.create('host-1', '/workspace/app')
+    const project = await registry.create('host-1', '/workspace/app')
     const backend = await registry.service().getBackend(project.id)
 
     await expect(backend?.readFile('../../etc/passwd', 0, 10)).rejects.toThrow(/escapes remote project root/u)
@@ -94,14 +232,15 @@ describe('remote project file backend', () => {
 
   it('keeps list paths out of the shell command and scopes the working directory', async () => {
     const { registry, exec } = fixture()
-    const project = registry.create('host-1', '/workspace/app')
+    const project = await registry.create('host-1', '/workspace/app')
     const backend = await registry.service().getBackend(project.id)
+    exec.mockResolvedValueOnce({ exitCode: 0, stdout: '[]', stderr: '' })
 
     await backend?.listFiles("$(touch /tmp/pwn)'quoted", 2, 10)
 
     expect(exec).toHaveBeenCalledWith(
       'host-1',
-      "find . -maxdepth 2 -printf '%y %s %p\\n' 2>/dev/null | head -n 11",
+      expect.stringContaining('node -e'),
       {
         cwd: "/workspace/app/$(touch /tmp/pwn)'quoted",
         scope: '/workspace/app',
