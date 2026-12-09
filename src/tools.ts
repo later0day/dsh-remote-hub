@@ -7,6 +7,18 @@ import type { RemoteHub } from './hub.ts'
 import type { RemoteProjectRegistry } from './remoteProjects.ts'
 import { shellQuote } from './shell.ts'
 
+export const CREATE_DIRECTORY_SCRIPT = "require('node:fs').mkdirSync(process.argv[1], { recursive: true, mode: 0o755 })"
+
+export function decodeBase64(value: string): Buffer {
+  if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(value) || value.length % 4 === 1) {
+    throw new Error('content must be valid base64')
+  }
+  const content = Buffer.from(value, 'base64')
+  const canonical = content.toString('base64').replace(/=+$/u, '')
+  if (canonical !== value.replace(/=+$/u, '')) throw new Error('content must be valid base64')
+  return content
+}
+
 /** Shared dispatch guard: the host must exist, be online, and the path rooted. */
 function guard(hub: RemoteHub, config: ResolvedConfig, hostId: string, ...paths: string[]): void {
   if (hub.getHost(hostId) === undefined) throw new Error(`unknown host ${hostId}`)
@@ -151,9 +163,7 @@ export function registerHubTools(
         const hostId = String(args.hostId)
         const path = String(args.path)
         const mode = args.mode === undefined ? undefined : Number(args.mode)
-        let content: Buffer
-        try { content = Buffer.from(String(args.content), 'base64') }
-        catch { throw new Error('content must be valid base64') }
+        const content = decodeBase64(String(args.content))
         if (content.byteLength === 0) throw new Error('content decodes to zero bytes; refusing an empty write')
         if (content.byteLength > 16 * 1024 * 1024) throw new Error('content exceeds the 16 MiB limit')
         guard(hub, config, hostId, path)
@@ -183,29 +193,20 @@ export function registerHubTools(
           const hostId = String(args.hostId)
           const remotePath = String(args.remotePath)
           const title = args.title === undefined ? undefined : String(args.title)
+          guard(hub, config, hostId, remotePath)
           if (args.createDirectory === true) {
-            guard(hub, config, hostId, remotePath)
-            await hub.exec(hostId, `mkdir -p -m 755 -- ${shellQuote(remotePath)}`, {})
+            const created = await hub.exec(hostId, `node -e ${shellQuote(CREATE_DIRECTORY_SCRIPT)} -- ${shellQuote(remotePath)}`, {}) as { exitCode?: number | null; stderr?: string }
+            if (created.exitCode !== 0) throw new Error(created.stderr?.trim() || `could not create remote directory ${remotePath}`)
           }
-          const record = remoteProjects.create(hostId, remotePath, title)
-          return { projectId: record.id, title: record.title, hostId, remotePath: record.remotePath, kind: 'remote' }
+          const record = await remoteProjects.createConnected(hostId, remotePath, title)
+          return { projectId: record.id, title: record.title, hostId, remotePath: record.remotePath, workspaceId: record.workspaceId, kind: 'remote' }
         },
       },
       {
         name: 'list_remote_projects',
         description: 'List registered remote projects with host, path and connection state.',
         inputSchema: z.object({}),
-        handler: async () => ({ projects: remoteProjects.list() }),
-      },
-      {
-        name: 'delete_remote_project',
-        description: 'Unregister a remote project (files on the host are not deleted).',
-        inputSchema: z.object({ projectId: z.string() }),
-        handler: async (args: Record<string, unknown>) => {
-          const projectId = String(args.projectId)
-          if (!remoteProjects.delete(projectId)) throw new Error(`unknown remote project ${projectId}`)
-          return { projectId, deleted: true }
-        },
+        handler: async () => ({ projects: await remoteProjects.browserViews() }),
       },
     )
   }

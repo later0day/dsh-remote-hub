@@ -65,7 +65,7 @@ export function registerRemoteProjectsRoutes(
     resource: async (_request, peer) => {
       if (peer?.principal.kind !== 'owner') return Response.json({ error: 'owner access required' }, { status: 403 })
       const body: RemoteProjectsApiResponse = {
-        projects: registry.browserViews(),
+        projects: await registry.browserViews(),
         remoteRoots,
       }
       return Response.json(body, { headers: { 'cache-control': 'no-store' } })

@@ -110,7 +110,7 @@ export class RemoteHub {
   }
 
   /** Execute a command on a connected host and return stdout/stderr. */
-  exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
+  exec(hostId: string, command: string, options: { cwd?: string; env?: Record<string, string>; deadlineMs?: number; timeout?: number; scope?: string; maxBytes?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
     return live.router.sendExec(
@@ -122,7 +122,7 @@ export class RemoteHub {
   }
 
   /** Read a remote file under the configured roots; returns base64 content. */
-  readFile(hostId: string, path: string, options: { offset?: number; maxBytes?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
+  readFile(hostId: string, path: string, options: { offset?: number; maxBytes?: number; timeout?: number; scope?: string; signal?: AbortSignal } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
     return live.router.sendFileRead(
@@ -154,7 +154,7 @@ export class RemoteHub {
   }
 
   /** Write a remote file under the configured roots via atomic temp+rename. */
-  writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number; scope?: string } = {}): Promise<unknown> {
+  writeFile(hostId: string, path: string, content: Buffer, options: { mode?: number; timeout?: number; scope?: string; signal?: AbortSignal } = {}): Promise<unknown> {
     const live = this.connections.get(hostId)
     if (live === undefined) throw new Error(`host ${hostId} is not connected`)
     return live.router.sendFileWrite(
@@ -233,6 +233,7 @@ export class RemoteHub {
   private admit(ws: WebSocket, host: HostRecord, address: string | undefined, admissionError: (error: Error) => void): void {
     const prior = this.connections.get(host.id)
     if (prior !== undefined && prior.ws !== ws) {
+      prior.router.close(new Error(`host ${host.id} connection was superseded`))
       this.send(prior.ws, { type: 'error', code: 'superseded', message: 'a newer connection owns this device' })
       prior.ws.close(CLOSE_SUPERSEDED, 'superseded')
     }
@@ -323,6 +324,7 @@ export class RemoteHub {
 
   private releaseConnection(connection: Connection): void {
     if (this.connections.get(connection.host.id) !== connection) return
+    connection.router.close(new Error(`host ${connection.host.id} disconnected`))
     try {
       this.store.recordHostSeen(
         connection.host.id,

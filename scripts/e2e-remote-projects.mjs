@@ -1,4 +1,4 @@
-// Remote-project e2e: create, list, file routing, session boundary, delete.
+// Remote-project e2e: create, list, file routing, native Session, delete.
 // Usage: node scripts/e2e-remote-projects.mjs <mcp-base> <admin-token-file> <state-file>
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
@@ -54,8 +54,12 @@ try {
   r = await call('list_files', { projectId: projectId, path: '../../etc', depth: 1 })
   check('escape attempt refused by remote confinement', r.isError || (r.value.entries ?? []).length === 0, r.text.slice(0, 70))
 
-  r = await call('send_message', { projectId, message: 'hello' })
-  check('session tool on remote project reports boundary', r.isError && /no DSH sessions|remote_exec/u.test(r.text), r.text.slice(0, 70))
+  r = await call('send_message', { projectId, message: 'Reply with hello.', mode: 'standard', wait: false })
+  const sessionId = r.value.sessionId
+  check('session tool uses the native remote Workspace', !r.isError && typeof sessionId === 'string', r.text.slice(0, 70))
+
+  r = await call('archive_session', { projectId, sessionId, stopActivity: true })
+  check('remote project Session can be archived', !r.isError && r.value.sessionId === sessionId)
 
   r = await call('create_remote_project', { hostId, remotePath: projectPath })
   check('duplicate remote project refused', r.isError && /already exists/u.test(r.text))
@@ -63,8 +67,8 @@ try {
   r = await call('create_remote_project', { hostId, remotePath: '/etc/evil' })
   check('remote project outside roots refused', r.isError && /must resolve under/u.test(r.text))
 
-  r = await call('delete_remote_project', { projectId })
-  check('delete_remote_project', !r.isError && r.value.deleted === true)
+  r = await call('delete_project', { projectId, stopRunning: true, archiveSessions: true })
+  check('delete_project routes remote lifecycle cleanup', !r.isError && r.value.deleted === true)
 
   r = await call('list_projects', {})
   check('deleted project gone', !(r.value.projects ?? []).some(p => p.id === projectId))

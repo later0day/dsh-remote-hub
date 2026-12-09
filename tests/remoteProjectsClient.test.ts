@@ -7,6 +7,7 @@ const PROJECT = {
   hostId: 'host-1',
   remotePath: '/workspace/app',
   createdAt: '2026-12-05T00:00:00.000Z',
+  workspaceId: 'workspace-1',
   connectionState: 'online',
 }
 
