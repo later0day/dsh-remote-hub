@@ -178,7 +178,7 @@ export function RemoteHostsHome({
         state: t(selectedProject.connectionState),
       })
 
-  return <div className={css.wrapper}>
+  return <>
     {children}
     {hero && dialogMode === null && <aside className={css.remoteEntry} aria-label={t('remoteProjects')}>
       <button className={css.remoteEntryMain} type="button" onClick={() => { openProjects(selectedProject?.id) }}>
@@ -345,5 +345,5 @@ export function RemoteHostsHome({
             </div>
           </div>}
     </Modal>
-  </div>
+  </>
 }
