@@ -11,7 +11,7 @@ import { RemoteWorkspaceBindings } from '../src/workspaceBindings.ts'
 const CONFIG: ResolvedConfig = {
   routePath: '/remote/v1', enrollmentTtlSeconds: 600, helloTimeoutSeconds: 10,
   heartbeatIntervalSeconds: 15, leaseSeconds: 60, maxPayloadBytes: 1024 * 1024,
-  remoteRoots: ['/workspace'], execTimeoutSeconds: 90,
+  remoteRoots: ['/workspace'], execTimeoutSeconds: 90, distributionPath: '/remote',
   browserPollSeconds: { get: () => 15 },
   browserRequestTimeoutSeconds: { get: () => 10 },
 }

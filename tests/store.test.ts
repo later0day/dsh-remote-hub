@@ -10,7 +10,7 @@ import { RemoteHubStore } from '../src/store.ts'
 const HUB_CONFIG: ResolvedConfig = {
   routePath: '/remote/v1', enrollmentTtlSeconds: 600, helloTimeoutSeconds: 10,
   heartbeatIntervalSeconds: 15, leaseSeconds: 60, maxPayloadBytes: 1024 * 1024,
-  remoteRoots: [], execTimeoutSeconds: 90,
+  remoteRoots: [], execTimeoutSeconds: 90, distributionPath: '/remote',
   browserPollSeconds: { get: () => 15 },
   browserRequestTimeoutSeconds: { get: () => 10 },
 }
