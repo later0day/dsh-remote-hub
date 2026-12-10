@@ -23,6 +23,10 @@ export interface Config {
   execTimeoutSeconds: number
   /** Remote-project registry store; defaults to $DSH_HOME/remote-hub/remote-projects.json. */
   remoteProjectStorePath?: string
+  /** Directory containing install.sh, manifest.json and the daemon package. */
+  distributionDir?: string
+  /** Public path prefix for installer distribution routes. */
+  distributionPath: string
   /** Browser inventory refresh interval. */
   browserPollSeconds: Volatile<number>
   /** Browser inventory request deadline. */
@@ -41,6 +45,8 @@ export const Config = z.object({
   remoteRoots: z.array(z.string()).default([]),
   execTimeoutSeconds: z.natural().min(5).default(90),
   remoteProjectStorePath: z.string(),
+  distributionDir: z.string(),
+  distributionPath: z.string().default('/remote'),
   browserPollSeconds: z.natural().min(5).default(15).volatile(),
   browserRequestTimeoutSeconds: z.natural().min(1).default(10).volatile(),
 })

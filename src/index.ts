@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { McpWorkspaceExtensionRegistry } from 'dsh-mcp-workspace'
 import { Config, type ResolvedConfig } from './config.ts'
+import { registerDistributionRoutes } from './distribution.ts'
 import { RemoteHub, type HubLogger } from './hub.ts'
 import { registerRemoteHostsRoute, registerRemoteProjectsRoutes } from './http.ts'
 import { mountRemoteAgentTools } from './remoteAgentTools.ts'
@@ -41,8 +42,30 @@ function resolveConfig(config: Config): ResolvedConfig {
   if (!resolved.routePath.startsWith('/') || resolved.routePath.endsWith('/')) {
     throw new Error('remote-hub routePath must be an absolute path without a trailing slash')
   }
-  if (resolved.publicWsUrl !== undefined && !/^wss?:\/\//u.test(resolved.publicWsUrl)) {
-    throw new Error('remote-hub publicWsUrl must use ws:// or wss://')
+  if (resolved.publicWsUrl !== undefined) {
+    let url: URL
+    try {
+      url = new URL(resolved.publicWsUrl)
+    } catch {
+      throw new Error('remote-hub publicWsUrl must be a valid ws:// or wss:// URL')
+    }
+    if ((url.protocol !== 'ws:' && url.protocol !== 'wss:') || url.username !== '' || url.password !== '') {
+      throw new Error('remote-hub publicWsUrl must be a valid ws:// or wss:// URL without credentials')
+    }
+  }
+  const distributionUrl = new URL(resolved.distributionPath, 'http://localhost')
+  if (
+    !resolved.distributionPath.startsWith('/')
+    || resolved.distributionPath.endsWith('/')
+    || distributionUrl.pathname !== resolved.distributionPath
+    || distributionUrl.search !== ''
+    || distributionUrl.hash !== ''
+    || /[\\\s]/u.test(resolved.distributionPath)
+  ) {
+    throw new Error('remote-hub distributionPath must be an absolute URL path without a trailing slash')
+  }
+  if (resolved.distributionDir !== undefined && !resolved.publicWsUrl?.startsWith('wss://')) {
+    throw new Error('remote-hub distribution requires a publicWsUrl using wss://')
   }
   if (resolved.leaseSeconds <= resolved.heartbeatIntervalSeconds) {
     throw new Error('remote-hub leaseSeconds must exceed heartbeatIntervalSeconds')
@@ -79,6 +102,19 @@ export function apply(ctx: PluginContext, config: Config): void {
     () => registerRemoteProjectsRoutes(ctx.webServer, registry, resolved.remoteRoots),
     'remote-hub: browser project routes',
   )
+  const distributionDir = resolved.distributionDir
+  const publicWsUrl = resolved.publicWsUrl
+  if (distributionDir !== undefined && publicWsUrl !== undefined) {
+    ctx.effect(
+      () => registerDistributionRoutes(
+        ctx.webServer,
+        distributionDir,
+        resolved.distributionPath,
+        publicWsUrl,
+      ),
+      'remote-hub: daemon distribution routes',
+    )
+  }
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: resolved.routePath,
     auth: 'anonymous',

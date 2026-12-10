@@ -39,17 +39,17 @@ The WSS route uses `auth: anonymous` only to bypass browser-user authentication.
 
 ## Remote-host onboarding
 
-The production onboarding contract is a one-command installer:
+The production onboarding contract is one command per service mode. Linux installs a systemd system service:
 
 ```sh
-curl -fsSL https://dsh.example/remote/install.sh | bash -s -- \
+curl -fsSL https://dsh.example/remote/install.sh | sudo bash -s -- \
   --token "$ONE_TIME_ENROLLMENT_TOKEN" \
   --label "ecs-prod-01"
 ```
 
-The installer must detect Linux/macOS and x64/arm64, install and verify the daemon package, configure private-CA trust when needed, enroll once, and install the native supervisor. Linux uses systemd; an interactive Mac uses a per-user LaunchAgent; an unattended Mac uses a system LaunchDaemon. The installer exits after initialization: systemd/launchd handles process recovery and boot/login startup, while the daemon handles heartbeat and WSS reconnection.
+An interactive Mac omits `sudo` to install a per-user LaunchAgent. An unattended Mac retains `sudo` and adds `--system` for a LaunchDaemon. The installer detects x64/arm64, installs and verifies the daemon package, configures private-CA trust when needed, enrolls once, and installs the native supervisor. It exits after initialization: systemd/launchd handles process recovery and boot/login startup, while the daemon handles heartbeat and WSS reconnection.
 
-The installer endpoint is not yet published in the unpublished `0.1.0` development build. Until it is available, follow the complete manual Linux and macOS procedures in the `dsh-remote-daemon` README. Do not use a permanent `curl -k` or disable Node TLS verification.
+When `distributionDir` is configured, the Hub publishes the real installer at `<distributionPath>/install.sh`, plus its verified daemon package, checksum and manifest. The Hub refuses to serve a package whose SHA-256 does not match `manifest.json`; the installer verifies it again before installation. See the `dsh-remote-daemon` README for installer options and Linux/macOS service behavior. Do not use a permanent `curl -k` or disable Node TLS verification.
 
 Create the single-use token with the MCP admin tool:
 
@@ -68,6 +68,8 @@ Recommended roots are `/srv/dsh-projects` for Linux, `~/DSHProjects` for a user 
     publicWsUrl: wss://relay.example.com/remote/v1
     storePath: /var/lib/dsh/remote-hub/state.json
     remoteProjectStorePath: /var/lib/dsh/remote-hub/remote-projects.json
+    distributionDir: /var/lib/dsh/remote-hub/distribution
+    distributionPath: /remote
     heartbeatIntervalSeconds: 15
     leaseSeconds: 60
     enrollmentTtlSeconds: 600
@@ -79,6 +81,8 @@ Recommended roots are `/srv/dsh-projects` for Linux, `~/DSHProjects` for a user 
 ```
 
 `remoteRoots` is required for command working directories, file paths, and remote projects. An empty list disables command/file/project routing. The hub checks paths lexically before dispatch, and the daemon canonicalizes them on the remote side. The daemon still runs with its operating-system user's permissions; this routing restriction is not an OS sandbox.
+
+`distributionDir` is optional. When enabled it must contain `install.sh`, `manifest.json`, and the package named by that manifest; the manifest must carry `kind: "dsh-remote-daemon/distribution"`. Distribution also requires a `publicWsUrl` using `wss://`; its HTTPS origin is used for package URLs. The anonymous exact routes are `<distributionPath>/install.sh`, `<distributionPath>/manifest.json`, `<distributionPath>/package.tgz`, and `<distributionPath>/package.tgz.sha256`; enrollment tokens are never placed in these responses. Omit `distributionDir` to disable public package distribution.
 
 The plugin requires `dsh-mcp-workspace >=0.5.0 <0.6.0` for MCP and remote-project integration.
 

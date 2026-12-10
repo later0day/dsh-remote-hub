@@ -39,17 +39,17 @@ WSS 路由使用 `auth: anonymous` 只是为了绕过浏览器用户认证；协
 
 ## 远程主机上线
 
-正式产品的接入约定是一条命令：
+正式产品针对每种服务模式只需一条命令。Linux 会安装 systemd 系统服务：
 
 ```sh
-curl -fsSL https://dsh.example/remote/install.sh | bash -s -- \
+curl -fsSL https://dsh.example/remote/install.sh | sudo bash -s -- \
   --token "$ONE_TIME_ENROLLMENT_TOKEN" \
   --label "ecs-prod-01"
 ```
 
-安装器必须自动识别 Linux/macOS 和 x64/arm64，安装并校验 daemon 包，按需配置信任的私有 CA，执行一次注册，并安装平台原生保活服务。Linux 使用 systemd；有用户登录的 Mac 使用用户级 LaunchAgent；无人值守 Mac 使用系统级 LaunchDaemon。安装脚本初始化完成后退出：systemd/launchd 负责进程恢复和开机/登录自启，daemon 自己负责心跳和 WSS 断线重连。
+有用户登录的 Mac 去掉 `sudo`，安装用户级 LaunchAgent；无人值守 Mac 保留 `sudo` 并增加 `--system`，安装 LaunchDaemon。安装器会识别 x64/arm64，安装并校验 daemon 包，按需配置信任的私有 CA，执行一次注册，并安装平台原生保活服务。初始化完成后脚本退出：systemd/launchd 负责进程恢复和开机/登录自启，daemon 自己负责心跳和 WSS 断线重连。
 
-当前未发布的 `0.1.0` 开发构建尚未提供公网安装端点。在端点发布前，应按 `dsh-remote-daemon` README 中记录的 Linux/macOS 完整手动流程部署。不得长期使用 `curl -k`，也不得关闭 Node TLS 校验。
+配置 `distributionDir` 后，Hub 会在 `<distributionPath>/install.sh` 发布真实安装器，同时提供经过校验的 daemon 包、校验和及 manifest。包的 SHA-256 与 `manifest.json` 不一致时 Hub 会拒绝分发；安装器在安装前还会再次校验。安装参数及 Linux/macOS 服务行为见 `dsh-remote-daemon` README。不得长期使用 `curl -k`，也不得关闭 Node TLS 校验。
 
 通过 MCP 管理工具生成一次性令牌：
 
@@ -68,6 +68,8 @@ create_host_enrollment({ "label": "ecs-prod-01", "ttlSeconds": 600 })
     publicWsUrl: wss://relay.example.com/remote/v1
     storePath: /var/lib/dsh/remote-hub/state.json
     remoteProjectStorePath: /var/lib/dsh/remote-hub/remote-projects.json
+    distributionDir: /var/lib/dsh/remote-hub/distribution
+    distributionPath: /remote
     heartbeatIntervalSeconds: 15
     leaseSeconds: 60
     enrollmentTtlSeconds: 600
@@ -79,6 +81,8 @@ create_host_enrollment({ "label": "ecs-prod-01", "ttlSeconds": 600 })
 ```
 
 命令工作目录、文件路径和远程项目必须位于 `remoteRoots` 中；空列表会禁用命令、文件和项目路由。hub 会在分发前执行词法路径检查，daemon 会在远程机器上解析规范路径。daemon 仍以其操作系统用户权限运行，因此这项路由限制不是操作系统沙箱。
+
+`distributionDir` 可选。启用后，目录必须包含 `install.sh`、`manifest.json` 和 manifest 指定的包；manifest 必须包含 `kind: "dsh-remote-daemon/distribution"`。包分发还要求配置使用 `wss://` 的 `publicWsUrl`，Hub 会使用其 HTTPS 源站生成包地址。匿名精确路由为 `<distributionPath>/install.sh`、`<distributionPath>/manifest.json`、`<distributionPath>/package.tgz` 和 `<distributionPath>/package.tgz.sha256`；响应中绝不会包含注册令牌。不配置 `distributionDir` 即关闭公网包分发。
 
 MCP 和远程项目集成要求 `dsh-mcp-workspace >=0.5.0 <0.6.0`。
 

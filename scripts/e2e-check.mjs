@@ -117,9 +117,9 @@ try {
 
   const revoked = await call('revoke_host', { hostId: saved.deviceId, reason: 'e2e complete' })
   check('revoke reports revoked state', revoked.ok && revoked.value.host.state === 'revoked')
-  check('revocation closes the live daemon terminally', await exited(daemon2.process) !== 0)
+  check('revocation stops the supervised daemon cleanly', await exited(daemon2.process) === 0 && /revoked/u.test(daemon2.stderr()))
   const reconnect = child(['run', '--state', state])
-  check('revoked identity cannot reconnect', await exited(reconnect.process) !== 0 && /revoked/u.test(reconnect.stderr()))
+  check('revoked identity cannot reconnect or trigger a restart loop', await exited(reconnect.process) === 0 && /revoked/u.test(reconnect.stderr()))
 
   const cancelled = await issue(`cancel-${Date.now()}`)
   cancelled.server = derived
