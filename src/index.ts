@@ -15,6 +15,7 @@ import { registerDistributionRoutes } from './distribution.ts'
 import { RemoteHub, type HubLogger } from './hub.ts'
 import { registerRemoteHostsRoute, registerRemoteProjectsRoutes } from './http.ts'
 import { mountRemoteAgentTools } from './remoteAgentTools.ts'
+import { mountRemoteWorkspaceGuards } from './remoteWorkspaceGuards.ts'
 import { RemoteProjectRegistry, defaultRemoteProjectStorePath } from './remoteProjects.ts'
 import { RemoteHubStore, defaultHubStorePath } from './store.ts'
 import { registerHubTools } from './tools.ts'
@@ -25,7 +26,17 @@ export { RemoteProjectRegistry } from './remoteProjects.ts'
 export type { HostView, EnrollmentView } from './types.ts'
 
 export const name = 'dsh-remote-hub'
-export const inject = ['agents', 'agentPresets', 'webServer', 'workspaceRegistry', 'mcpWorkspaceExtensions']
+export const inject = [
+  'agents',
+  'agentPresets',
+  'webServer',
+  'workspaceRegistry',
+  'mcpWorkspaceExtensions',
+  'typert',
+  'workspaceFiles',
+  'terminalController',
+  'workingDirectory',
+]
 
 interface PluginContext extends Context {
   mcpWorkspaceExtensions: McpWorkspaceExtensionRegistry
@@ -93,6 +104,10 @@ export function apply(ctx: PluginContext, config: Config): void {
     message => rawLogger.info(message),
   )
   ctx.effect(() => ctx.provide('mcpRemoteProjects', registry.service()), 'remote-hub: remote projects service')
+  ctx.effect(
+    () => mountRemoteWorkspaceGuards(ctx, registry, logger),
+    'remote-hub: remote workspace Files and Terminal guards',
+  )
   ctx.effect(
     () => mountRemoteAgentTools(ctx, registry, logger),
     'remote-hub: native remote workspace tools',

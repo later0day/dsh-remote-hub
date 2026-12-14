@@ -46,6 +46,17 @@ export function pathKey(input: string): string {
   return current.replace(/[\\/]+$/u, '')
 }
 
+/** Lexical key for namespace ownership; deliberately does not follow symlinks. */
+function lexicalPathKey(input: string): string {
+  const key = resolve(input).replace(/\\/gu, '/').replace(/\/+$/u, '')
+  return process.platform === 'win32' ? key.toLowerCase() : key
+}
+
+/** Namespace-prefix test: `root` owns `candidate` at or below itself. */
+function hasPrefix(rootKey: string, candidateKey: string): boolean {
+  return candidateKey === rootKey || candidateKey.startsWith(`${rootKey}/`)
+}
+
 export function normalizeRemotePath(input: string): string {
   if (!input.startsWith('/')) throw new Error('remote path must be absolute')
   if (/[\0\r\n]/u.test(input)) throw new Error('remote path cannot contain NUL or newline characters')
@@ -93,6 +104,16 @@ export class RemoteWorkspaceBindings {
       throw new Error(`invalid remote project id: ${projectId}`)
     }
     return join(this.root, projectId)
+  }
+
+  /** Classify the reserved local placeholder namespace without trusting binding metadata or symlinks. */
+  ownsLocalPath(input: string | undefined): boolean {
+    if (input === undefined || input === '') return false
+    // Both keys: an upstream layer may canonicalize the placeholder path
+    // through realpath (a symlinked DSH_HOME), which would otherwise make the
+    // lexical check miss a path the realpath-based binding lookup matches.
+    return hasPrefix(lexicalPathKey(this.root), lexicalPathKey(input))
+      || hasPrefix(pathKey(this.root), pathKey(input))
   }
 
   ensure(input: Omit<RemoteWorkspaceBinding, 'localPath'>): RemoteWorkspaceBinding {

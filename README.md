@@ -22,6 +22,8 @@ Remote creation validates that the selected host is online and the absolute dire
 
 Remote Workspaces currently use Standard agent mode. Browser openings request Standard explicitly, blank Sessions created while a remote Workspace is active are changed from PTC to Standard before their first turn, and explicit MCP requests for remote PTC mode are rejected. PTC remains unavailable until its runtime can execute on the remote host rather than against the local placeholder. The Agent `read` and `edit` replacements currently reject individual files larger than 32 MiB; the lower-level `remote_read_file` operation remains byte-paged.
 
+Host-local workspace surfaces fail closed for remote Sessions: DSH's generic Files and Terminal APIs are blocked, retained local terminals are closed, and Better Sidebar's file, Git, archive, watch, preview, upload, save, and external-open routes are denied before they touch the placeholder. Use the Agent's routed tools or Remote Hub operations instead. Ordinary local Workspaces are unaffected.
+
 ## Architecture
 
 Only the daemon runs on the remote machine. The central control plane is this external DSH plugin:
