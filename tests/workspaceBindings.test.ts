@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -74,6 +74,45 @@ describe('RemoteWorkspaceBindings', () => {
 
     expect(store.resolve(join(created.localPath, 'src'))).toEqual(created)
     expect(store.resolve(root)).toBeUndefined()
+    expect(store.ownsLocalPath(join(created.localPath, 'src'))).toBe(true)
+    expect(store.ownsLocalPath(root)).toBe(false)
+  })
+
+  it('owns its reserved namespace even when binding metadata is absent or malformed', () => {
+    const root = temporaryRoot()
+    const bindingsRoot = join(root, 'bindings')
+    const store = new RemoteWorkspaceBindings(bindingsRoot)
+    const missing = join(bindingsRoot, 'missing')
+    const malformed = join(bindingsRoot, 'malformed')
+    const outside = join(root, 'outside')
+    const escapedLink = join(bindingsRoot, 'escaped-link')
+    mkdirSync(missing, { recursive: true })
+    mkdirSync(malformed)
+    mkdirSync(outside)
+    symlinkSync(outside, escapedLink)
+    writeFileSync(join(malformed, '.dsh-remote-workspace.json'), '{broken')
+
+    expect(store.resolve(missing)).toBeUndefined()
+    expect(store.resolve(malformed)).toBeUndefined()
+    expect(store.ownsLocalPath(missing)).toBe(true)
+    expect(store.ownsLocalPath(malformed)).toBe(true)
+    expect(store.ownsLocalPath(join(escapedLink, 'file.txt'))).toBe(true)
+  })
+
+  it('owns its namespace through a symlinked root when the candidate is canonicalized', () => {
+    // DSH_HOME may be a symlink (e.g. ~/.dsh -> /data/dsh): an upstream layer
+    // can hand the guard the realpath form while the placeholder root is the
+    // lexical form, and vice versa — both directions must classify as owned.
+    const root = temporaryRoot()
+    const real = join(root, 'real-home', 'remote-hub', 'workspaces')
+    const link = join(root, 'link-home')
+    mkdirSync(real, { recursive: true })
+    symlinkSync(join(root, 'real-home'), link)
+    const store = new RemoteWorkspaceBindings(join(link, 'remote-hub', 'workspaces'))
+
+    expect(store.ownsLocalPath(join(real, 'project-1'))).toBe(true)
+    expect(store.ownsLocalPath(join(link, 'remote-hub', 'workspaces', 'project-1'))).toBe(true)
+    expect(store.ownsLocalPath(join(real, '..', 'elsewhere'))).toBe(false)
   })
 
   it('rejects project identifiers that could escape the placeholder root', () => {

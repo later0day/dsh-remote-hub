@@ -234,6 +234,11 @@ export class RemoteProjectRegistry {
     return binding
   }
 
+  /** Identify the reserved placeholder namespace even when its metadata is absent or invalid. */
+  ownsLocalWorkspacePath(path: string | undefined): boolean {
+    return this.bindings.ownsLocalPath(path)
+  }
+
   /** Project projection shared with the platform MCP endpoint. */
   async remoteView(projectId: string): Promise<(RemoteProjectView & { readonly workspaceId: string }) | undefined> {
     const record = this.get(projectId)
