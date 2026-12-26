@@ -162,7 +162,7 @@ export function mountRemoteWorkspaceGuards(
     const scope = await ctx.workspaceFiles.scopeOf(sessionId)
     if (scope !== undefined && (
       guardedSessions.has(sessionId)
-      || registry.ownsLocalWorkspacePath(scope.workspaceRoot)
+      || scope.roots.some(binding => binding.host.kind === 'local' && registry.ownsLocalWorkspacePath(binding.rootDir))
     )) {
       guardedSessions.add(sessionId)
       throw unavailable('files')

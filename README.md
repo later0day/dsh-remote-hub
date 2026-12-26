@@ -1,5 +1,7 @@
 # dsh-remote-hub
 
+The Alpha.2 fork checks every authorized local root before generic Files access. Verified execution-host roots retain their own host identity; remote project placeholders still deny local Files and Terminal access, including cold Sessions.
+
 External DSH plugin for managing remote machines over outbound WebSocket connections. A remote machine runs `dsh-remote-daemon`; the hub keeps enrollment, host state, command/file/terminal routing, remote-project integration, and browser UI inside the DSH plugin boundary. No DSH core patch is required.
 
 [简体中文](README.zh-CN.md)

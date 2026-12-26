@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { RemoteProjectRegistry } from '../src/remoteProjects.ts'
 import { denyingSubprocessRuntime, mountRemoteWorkspaceGuards } from '../src/remoteWorkspaceGuards.ts'
 
@@ -24,7 +25,7 @@ function registry(): RemoteProjectRegistry {
   } as unknown as RemoteProjectRegistry
 }
 
-function guardFixture(scopeRoot = REMOTE_CWD) {
+function guardFixture(scopeRoot = REMOTE_CWD, roots: WorkspaceFileScope['roots'] = [{ host: { kind: 'local' }, rootDir: scopeRoot }]) {
   const listeners = new Map<string, (...args: unknown[]) => unknown>()
   const listenerOptions = new Map<string, unknown>()
   let lookup: ((sessionId: string) => Promise<unknown>) | undefined
@@ -40,7 +41,7 @@ function guardFixture(scopeRoot = REMOTE_CWD) {
       },
     },
     workspaceFiles: {
-      scopeOf: vi.fn(async (sessionId: string) => ({ sessionId, workspaceRoot: scopeRoot })),
+      scopeOf: vi.fn(async (sessionId: string) => ({ sessionId, roots })),
     },
     terminalController: {
       list: vi.fn(() => [{ id: 'terminal-1' }]),
@@ -79,8 +80,27 @@ describe('remote workspace Files guard', () => {
 
     await expect(fixture.lookup()?.('session-local')).resolves.toEqual({
       sessionId: 'session-local',
-      workspaceRoot: '/srv/local-project',
+      roots: [{ host: { kind: 'local' }, rootDir: '/srv/local-project' }],
     })
+    await fixture.dispose()
+  })
+
+  it('denies a cold Session when any local root belongs to the reserved namespace', async () => {
+    const fixture = guardFixture('/srv/local-project', [
+      { host: { kind: 'exec-host', id: 'remote-host' }, rootDir: '/srv/remote-project' },
+      { host: { kind: 'local' }, rootDir: '/srv/local-project' },
+      { host: { kind: 'local' }, rootDir: REMOTE_CWD },
+    ])
+    await expect(fixture.lookup()?.('session-cold')).rejects.toSatisfy(
+      (error: unknown) => errorCode(error) === 'remote-hub/files-unavailable',
+    )
+    await fixture.dispose()
+  })
+
+  it('keeps a verified execution host distinct from a matching local placeholder path', async () => {
+    const roots: WorkspaceFileScope['roots'] = [{ host: { kind: 'exec-host', id: 'ssh-project' }, rootDir: REMOTE_CWD }]
+    const fixture = guardFixture(REMOTE_CWD, roots)
+    await expect(fixture.lookup()?.('session-ssh')).resolves.toEqual({ sessionId: 'session-ssh', roots })
     await fixture.dispose()
   })
 
