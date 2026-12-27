@@ -365,23 +365,25 @@ export class RemoteProjectRegistry {
 
   private async removeWorkspace(projectId: string): Promise<void> {
     const localPath = this.bindings.pathFor(projectId)
-    const workspace = await this.workspaces.resolveByPath(localPath)
-    if (workspace !== undefined && !await this.workspaces.delete(workspace.id)) {
-      throw new Error(`native Workspace ${workspace.id} could not be deleted`)
+    // Alpha.2 resolves paths through realpath. A deleted placeholder must not
+    // prevent removal of the Workspace whose durable identity we already hold.
+    let workspaceId = [...this.workspaceProjects].find(([, owner]) => owner === projectId)?.[0]
+    if (workspaceId === undefined) {
+      try { workspaceId = (await this.workspaces.resolveByPath(localPath))?.id }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
+    if (workspaceId !== undefined) {
+      const deleted = await this.workspaces.delete(workspaceId)
+      if (!deleted && this.workspaces.list().some(workspace => workspace.id === workspaceId)) {
+        throw new Error(`native Workspace ${workspaceId} could not be deleted`)
+      }
+      this.workspaceProjects.delete(workspaceId)
     }
     this.bindings.remove(projectId)
   }
 
   private async browserView(record: RemoteProjectRecord): Promise<RemoteProjectBrowserView | undefined> {
     if (this.removedProjects.has(record.id)) return undefined
-    const localPath = this.bindings.pathFor(record.id)
-    const existing = await this.workspaces.resolveByPath(localPath)
-    if (this.removedProjects.has(record.id)) return undefined
-    if (record.workspaceId !== undefined && record.workspaceId !== existing?.id) {
-      // Registry reads may briefly exclude a Workspace before a native deletion
-      // commits. Only the post-durability notification may remove its registration.
-      return undefined
-    }
     const binding = this.bindings.ensure({
       projectId: record.id,
       hostId: record.hostId,
@@ -389,6 +391,18 @@ export class RemoteProjectRegistry {
       title: record.title,
       createdAt: record.createdAt,
     })
+    let existing: Awaited<ReturnType<WorkspaceRegistryLike['resolveByPath']>>
+    try { existing = await this.workspaces.resolveByPath(binding.localPath) }
+    catch (error) {
+      if (this.removedProjects.has(record.id)) return undefined
+      throw error
+    }
+    if (this.removedProjects.has(record.id)) return undefined
+    if (record.workspaceId !== undefined && record.workspaceId !== existing?.id) {
+      // Registry reads may briefly exclude a Workspace before a native deletion
+      // commits. Only the post-durability notification may remove its registration.
+      return undefined
+    }
     const workspace = existing ?? await this.workspaces.create(binding.localPath, record.title)
     this.workspaceProjects.set(String(workspace.id), record.id)
     if (!this.workspaces.list().some(item => item.id === workspace.id)) {

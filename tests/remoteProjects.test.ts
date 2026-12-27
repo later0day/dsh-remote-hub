@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -108,6 +108,17 @@ describe('RemoteProjectRegistry browser creation', () => {
     expect(await registry.browserViews()).toEqual([project])
   })
 
+  it('creates the private binding before Alpha.2 resolves its directory through realpath', async () => {
+    const { registry, workspaces, bindings } = fixture()
+    const resolve = workspaces.resolveByPath.getMockImplementation()!
+    workspaces.resolveByPath.mockImplementation(async path => await resolve(realpathSync(path)))
+
+    const project = await registry.createConnected('host-1', '/workspace/app')
+
+    expect(existsSync(bindings.pathFor(project.id))).toBe(true)
+    expect(await registry.browserViews()).toEqual([project])
+  })
+
   it('rejects unknown, offline, out-of-root, and missing directories', async () => {
     await expect(fixture(null).registry.createConnected('missing', '/workspace/app')).rejects.toThrow(/unknown host/u)
     await expect(fixture({ ...ONLINE_HOST, state: 'offline' }).registry.createConnected('host-1', '/workspace/app')).rejects.toThrow(/is offline/u)
@@ -211,10 +222,12 @@ describe('RemoteProjectRegistry browser creation', () => {
     const project = await registry.create('host-1', '/workspace/app')
     const localPath = bindings.pathFor(project.id)
     rmSync(localPath, { recursive: true, force: true })
+    workspaces.resolveByPath.mockClear()
+    workspaces.resolveByPath.mockImplementation(async path => { realpathSync(path); return undefined })
 
     await expect(registry.delete(project.id)).resolves.toBe(true)
 
-    expect(workspaces.resolveByPath).toHaveBeenCalledWith(localPath)
+    expect(workspaces.resolveByPath).not.toHaveBeenCalled()
     expect(workspaces.delete).toHaveBeenCalledWith(project.workspaceId)
   })
 
@@ -314,6 +327,21 @@ describe('committed native Workspace removal', () => {
 
     expect(await pending).toEqual([])
     expect(await registry.browserViews()).toEqual([])
+    expect(workspaces.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles an in-flight realpath read when committed deletion removes its binding', async () => {
+    const { registry, workspaces, mount } = fixture()
+    const project = await registry.create('host-1', '/workspace/app')
+    let reject!: (error: Error & { code: string }) => void
+    workspaces.resolveByPath.mockImplementationOnce(() => new Promise((_done, fail) => { reject = fail }))
+    mount()
+    const pending = registry.browserViews()
+
+    await workspaces.delete(project.workspaceId)
+    reject(Object.assign(new Error('binding removed during realpath'), { code: 'ENOENT' }))
+
+    expect(await pending).toEqual([])
     expect(workspaces.create).toHaveBeenCalledTimes(1)
   })
 
