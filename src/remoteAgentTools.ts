@@ -19,6 +19,7 @@ interface ScopedTools {
   get(name: string, scope?: unknown): ToolDefinitionLike | undefined
   register(definition: unknown): () => void
   restrict(filter: { deny?: string[]; allow?: string[] }): () => void
+  guard(guard: (exec: ToolExecution & { readonly name: string }) => string | undefined): () => void
 }
 
 interface SystemPromptLike {
@@ -562,15 +563,35 @@ export function mountRemoteAgentTools(
   log: { info(message: string): void; warn(message: string): void },
 ): () => Promise<void> {
   const cordis = ctx as unknown as {
-    on(event: string, listener: (payload: unknown) => unknown): () => void
+    on(event: string, listener: (...args: unknown[]) => unknown, options?: { global: boolean }): () => void
     emit(event: string, ...args: unknown[]): void
     waterfall?(event: string, ...args: unknown[]): Promise<unknown>
     get(name: string): unknown
   }
   const scopes = new Map<AgentLike, PromiseLike<void> & { dispose(): Promise<void> }>()
+  const modeScopes = new Map<AgentLike, PromiseLike<void> & { dispose(): Promise<void> }>()
   const attaching = new Map<AgentLike, Promise<void>>()
   const disposed = new WeakSet<AgentLike>()
+  const modeRepairs = new Set<Promise<void>>()
   let stopping = false
+
+  const hasLocalPtc = (agent: AgentLike): boolean => {
+    const presets = cordis.get('agentPresets') as AgentPresetServiceLike | undefined
+    return (presets?.composedPreset(agent.ctx) ?? agent.session.header.agentPreset) === 'ptc'
+      || presets?.serviceFor(agent, 'ptcRuntime') !== undefined
+  }
+
+  const selectRemoteMode = async (agent: AgentLike): Promise<void> => {
+    if (stopping || disposed.has(agent) || !hasLocalPtc(agent)) return
+    const binding = registry.bindingForCwd(agent.session.header.cwd)
+    if (binding === undefined) return
+    const presets = cordis.get('agentPresets') as AgentPresetServiceLike | undefined
+    if (presets === undefined) {
+      throw new Error('remote workspaces require the agentPresets service to replace unsupported PTC mode')
+    }
+    await presets.select(agent, 'standard')
+    log.info(`remote project ${binding.projectId}: changed blank Session ${agent.session.id ?? '?'} from PTC to Standard mode`)
+  }
 
   const attach = async (agent: AgentLike): Promise<void> => {
     if (stopping || disposed.has(agent) || scopes.has(agent)) return
@@ -584,16 +605,21 @@ export function mountRemoteAgentTools(
   const attachOnce = async (agent: AgentLike): Promise<void> => {
     const binding = registry.bindingForCwd(agent.session.header.cwd)
     if (binding === undefined) return
-    const presets = cordis.get('agentPresets') as AgentPresetServiceLike | undefined
-    const composedPreset = presets?.composedPreset(agent.ctx) ?? agent.session.header.agentPreset
-    const hasPtcRuntime = presets?.serviceFor(agent, 'ptcRuntime') !== undefined
-    if (composedPreset === 'ptc' || hasPtcRuntime) {
-      if (presets === undefined) {
-        throw new Error('remote workspaces require the agentPresets service to replace unsupported PTC mode')
-      }
-      await presets.select(agent, 'standard')
-      log.info(`remote project ${binding.projectId}: changed blank Session ${agent.session.id ?? '?'} from PTC to Standard mode`)
+    if (!modeScopes.has(agent)) {
+      // Install before selection so a hot-loaded, already-started PTC Session
+      // stays denied even when the registry refuses to change its preset.
+      const modeScope = agent.ctx.inject(['tools'], scoped => {
+        scoped.tools.guard(exec => {
+          if (exec.name === 'run_code' || hasLocalPtc(exec.agent ?? agent)) {
+            return 'remote projects do not support host-local PTC execution; use a new Standard-mode session in this remote project'
+          }
+          return undefined
+        })
+      })
+      modeScopes.set(agent, modeScope)
+      await modeScope
     }
+    await selectRemoteMode(agent)
     const fiber = agent.ctx.inject(['tools', 'systemPrompt'], scoped => {
       const backend = new RemoteAgentBackend(registry.hub, binding)
       const environment: ToolEnvironment = {
@@ -671,13 +697,15 @@ export function mountRemoteAgentTools(
   const detach = async (agent: AgentLike): Promise<void> => {
     disposed.add(agent)
     await attaching.get(agent)?.catch(() => undefined)
-    const fiber = scopes.get(agent)
-    if (fiber === undefined) return
+    const fibers = [scopes.get(agent), modeScopes.get(agent)].filter(fiber => fiber !== undefined)
     scopes.delete(agent)
-    try {
-      await fiber.dispose()
-    } catch (error) {
-      log.warn(`remote Agent tool cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+    modeScopes.delete(agent)
+    for (const fiber of fibers) {
+      try {
+        await fiber.dispose()
+      } catch (error) {
+        log.warn(`remote Agent tool cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
   }
   const onCreated = cordis.on('agent/created', async payload => {
@@ -688,6 +716,20 @@ export function mountRemoteAgentTools(
     const agent = (payload as { agent?: AgentLike } | undefined)?.agent
     if (agent !== undefined) void detach(agent)
   })
+  const onPresetSelected = cordis.on('agent-preset/selected', (sessionId, preset) => {
+    if (stopping || preset === 'standard') return
+    const agents = cordis.get('agents') as { get?(id: string): AgentLike | undefined; list?(): AgentLike[] } | undefined
+    const agent = agents?.get?.(String(sessionId))
+      ?? agents?.list?.().find(item => item.session.id === sessionId)
+    if (agent === undefined) return
+    // Do not await inside the selection notification: select() serializes on
+    // the selection that emitted it. The tool guard closes that short window.
+    const repair = selectRemoteMode(agent).catch(error => {
+      log.warn(`could not restore Standard mode for remote Session ${agent.session.id ?? '?'}: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    modeRepairs.add(repair)
+    void repair.finally(() => { modeRepairs.delete(repair) })
+  }, { global: true })
   try {
     const agents = cordis.get('agents') as { list?(): unknown[] } | undefined
     for (const agent of agents?.list?.() ?? []) {
@@ -702,7 +744,9 @@ export function mountRemoteAgentTools(
     stopping = true
     onCreated()
     onDisposed()
+    onPresetSelected()
+    await Promise.allSettled([...modeRepairs])
     await Promise.allSettled([...attaching.values()])
-    await Promise.all([...scopes.keys()].map(async agent => await detach(agent)))
+    await Promise.all([...new Set([...scopes.keys(), ...modeScopes.keys()])].map(async agent => await detach(agent)))
   }
 }

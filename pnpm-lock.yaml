@@ -63,9 +63,15 @@ importers:
       '@deepseek-ai/dsh-host-webserver':
         specifier: link:../../deepseek-harness/packages/host/webserver
         version: link:../../deepseek-harness/packages/host/webserver
+      '@deepseek-ai/dsh-scope':
+        specifier: link:../../deepseek-harness/packages/core/scope
+        version: link:../../deepseek-harness/packages/core/scope
       '@deepseek-ai/dsh-subprocess':
         specifier: link:../../deepseek-harness/packages/subprocess/subprocess
         version: link:../../deepseek-harness/packages/subprocess/subprocess
+      '@deepseek-ai/dsh-tools':
+        specifier: link:../../deepseek-harness/packages/core/tools
+        version: link:../../deepseek-harness/packages/core/tools
       '@deepseek-ai/dsh-typert-protocol':
         specifier: link:../../deepseek-harness/packages/typert/protocol
         version: link:../../deepseek-harness/packages/typert/protocol

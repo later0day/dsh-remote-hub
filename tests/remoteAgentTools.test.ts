@@ -43,6 +43,7 @@ function routingFixture(input: {
               return () => undefined
             },
             restrict: () => () => undefined,
+            guard: () => () => undefined,
           },
           systemPrompt: { getSectionOrder: () => 50, section: vi.fn() },
         })
@@ -113,6 +114,7 @@ describe('remote Agent tool routing', () => {
         hidden.push(...(deny ?? []))
         return () => undefined
       },
+      guard: () => () => undefined,
     }
     const agentFiber = fiber()
     const agent = {
@@ -164,10 +166,10 @@ describe('remote Agent tool routing', () => {
     }))
 
     await dispose()
-    expect(agentFiber.dispose).toHaveBeenCalledOnce()
+    expect(agentFiber.dispose).toHaveBeenCalledTimes(2)
   })
 
-  it('recomposes a blank PTC Agent to Standard before installing remote tools', async () => {
+  it('guards a blank PTC Agent, then recomposes it to Standard before installing remote tools', async () => {
     let created: ((payload: unknown) => unknown) | undefined
     const select = vi.fn(async () => 'standard')
     const agentFiber = fiber()
@@ -181,6 +183,7 @@ describe('remote Agent tool routing', () => {
           get: (name: string) => builtins.get(name),
           register: () => () => undefined,
           restrict: () => () => undefined,
+          guard: () => () => undefined,
         },
         systemPrompt: { getSectionOrder: () => 50, section: vi.fn() },
       })
@@ -215,7 +218,7 @@ describe('remote Agent tool routing', () => {
     await created?.({ agent, source: 'startup' })
 
     expect(select).toHaveBeenCalledWith(agent, 'standard')
-    expect(inject).toHaveBeenCalledOnce()
+    expect(inject).toHaveBeenCalledTimes(2)
     await dispose()
   })
 
