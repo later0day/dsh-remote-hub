@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote-hub",
   "description": "DSH plugin for outbound-WSS remote hosts, commands, files, terminals, projects and browser inventory",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "main": "lib/index.js",

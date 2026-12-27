@@ -16,6 +16,7 @@ import { RemoteHub, type HubLogger } from './hub.ts'
 import { registerRemoteHostsRoute, registerRemoteProjectsRoutes } from './http.ts'
 import { mountRemoteAgentTools } from './remoteAgentTools.ts'
 import { mountRemoteWorkspaceGuards } from './remoteWorkspaceGuards.ts'
+import { mountRemoteProjectLifecycle } from './remoteProjectLifecycle.ts'
 import { RemoteProjectRegistry, defaultRemoteProjectStorePath } from './remoteProjects.ts'
 import { RemoteHubStore, defaultHubStorePath } from './store.ts'
 import { registerHubTools } from './tools.ts'
@@ -103,6 +104,7 @@ export function apply(ctx: PluginContext, config: Config): void {
     resolved.remoteProjectStorePath ?? defaultRemoteProjectStorePath(),
     message => rawLogger.info(message),
   )
+  ctx.effect(() => mountRemoteProjectLifecycle(ctx, registry), 'remote-hub: native Workspace removal')
   ctx.effect(() => ctx.provide('mcpRemoteProjects', registry.service()), 'remote-hub: remote projects service')
   ctx.effect(
     () => mountRemoteWorkspaceGuards(ctx, registry, logger),

@@ -15,11 +15,13 @@ import { underRoot, type ResolvedConfig } from './config.ts'
 import type { RemoteHub } from './hub.ts'
 import type { RemoteProjectBrowserView } from './projectsApi.ts'
 import { shellQuote } from './shell.ts'
-import { RemoteWorkspaceBindings, type RemoteWorkspaceBinding } from './workspaceBindings.ts'
+import { pathKey, RemoteWorkspaceBindings, type RemoteWorkspaceBinding } from './workspaceBindings.ts'
 
 export interface WorkspaceRegistryLike {
-  create(path: string, title?: string): Promise<{ readonly id: string }>
-  resolveByPath(path: string): Promise<{ readonly id: string } | undefined>
+  list(): readonly { readonly id: string; readonly defaultEnvironmentId: string }[]
+  readonly environments: { mainDirectory(id: string): string; get(id: string): unknown }
+  create(path: string, title?: string): Promise<{ readonly id: string; readonly defaultEnvironmentId: string }>
+  resolveByPath(path: string): Promise<{ readonly id: string; readonly defaultEnvironmentId: string } | undefined>
   delete(id: string): Promise<boolean>
 }
 
@@ -29,6 +31,9 @@ interface RemoteProjectRecord {
   readonly hostId: string
   readonly remotePath: string
   readonly createdAt: string
+  /** Once bound, a missing native Workspace means removal, not a request to recreate it. */
+  readonly workspaceId?: string
+  readonly defaultEnvironmentId?: string
 }
 
 interface StoreData {
@@ -118,6 +123,8 @@ export class RemoteProjectRegistry {
   private readonly log: (message: string) => void
   private readonly workspaces: WorkspaceRegistryLike
   private readonly bindings: RemoteWorkspaceBindings
+  private readonly workspaceProjects = new Map<string, string>()
+  private readonly removedProjects = new Set<string>()
 
   constructor(
     hub: RemoteHub,
@@ -137,6 +144,27 @@ export class RemoteProjectRegistry {
       const parsed = JSON.parse(readFileSync(this.storePath, 'utf8')) as StoreData
       if (parsed.version === 1 && Array.isArray(parsed.projects)) this.data = parsed
     } catch { /* first run */ }
+    // Migrate existing registrations before exposing the service. The durable identity
+    // also lets a restart finish native deletion if its notification could not be saved.
+    const nativeByPath = new Map(workspaces.list().map(workspace => [
+      pathKey(workspaces.environments.mainDirectory(workspace.defaultEnvironmentId)), workspace,
+    ]))
+    const projects = this.data.projects.flatMap(record => {
+      const workspace = nativeByPath.get(pathKey(bindings.pathFor(record.id)))
+      if (record.workspaceId !== undefined && record.workspaceId !== workspace?.id
+        && record.defaultEnvironmentId !== undefined && workspaces.environments.get(record.defaultEnvironmentId) === undefined) {
+        this.removedProjects.add(record.id)
+        return []
+      }
+      if (record.workspaceId !== undefined) this.workspaceProjects.set(record.workspaceId, record.id)
+      if (workspace === undefined || (record.workspaceId !== undefined && record.workspaceId !== workspace.id)) return [record]
+      this.workspaceProjects.set(String(workspace.id), record.id)
+      return [{ ...record, workspaceId: String(workspace.id), defaultEnvironmentId: String(workspace.defaultEnvironmentId) }]
+    })
+    const next: StoreData = { version: 1, projects }
+    if (JSON.stringify(next) !== JSON.stringify(this.data)) this.save(next)
+    this.data = next
+    for (const projectId of this.removedProjects) bindings.remove(projectId)
   }
 
   list(): readonly RemoteProjectRecord[] {
@@ -173,13 +201,22 @@ export class RemoteProjectRegistry {
     }
     let view: RemoteProjectBrowserView
     try {
-      view = await this.browserView(record)
+      const created = await this.browserView(record)
+      if (created === undefined || this.removedProjects.has(record.id)) {
+        throw new Error('remote project Workspace was removed during creation')
+      }
+      view = created
       this.assertAvailable(hostId, normalizedPath)
     } catch (error) {
       await this.removeWorkspace(record.id).catch(() => undefined)
       throw error
     }
-    const next: StoreData = { version: 1, projects: [...this.data.projects, record] }
+    const workspace = this.workspaces.list().find(item => item.id === view.workspaceId)
+    if (workspace === undefined) throw new Error('remote project Workspace was removed during creation')
+    const next: StoreData = {
+      version: 1,
+      projects: [...this.data.projects, { ...record, workspaceId: view.workspaceId, defaultEnvironmentId: String(workspace.defaultEnvironmentId) }],
+    }
     try {
       this.save(next)
     } catch (error) {
@@ -222,7 +259,24 @@ export class RemoteProjectRegistry {
 
   /** Browser projection of all persisted remote projects, each backed by a native DSH Workspace. */
   async browserViews(): Promise<readonly RemoteProjectBrowserView[]> {
-    return await Promise.all(this.data.projects.map(async project => await this.browserView(project)))
+    const views = await Promise.all(this.data.projects.map(async project => await this.browserView(project)))
+    return views.filter((view): view is RemoteProjectBrowserView => view !== undefined)
+  }
+
+  /** Consume only a committed native removal; never re-enter the Workspace write queue from its notification. */
+  workspaceDeleted(workspaceId: string): void {
+    const projectId = this.workspaceProjects.get(workspaceId)
+      ?? this.data.projects.find(project => project.workspaceId === workspaceId)?.id
+    if (projectId === undefined) return
+    this.workspaceProjects.delete(workspaceId)
+    this.removedProjects.add(projectId)
+    const projects = this.data.projects.filter(project => project.id !== projectId)
+    if (projects.length === this.data.projects.length) return // MCP deletion already removed the registration.
+    // The native commit cannot be rolled back by an observer. Fail closed in memory
+    // even if this save fails; the stored Workspace identity makes restart recovery safe.
+    this.data = { version: 1, projects }
+    this.save(this.data)
+    this.bindings.remove(projectId)
   }
 
   /** Resolve a Session cwd back to an active remote project that owns it. */
@@ -244,6 +298,7 @@ export class RemoteProjectRegistry {
     const record = this.get(projectId)
     if (record === undefined) return undefined
     const browser = await this.browserView(record)
+    if (browser === undefined) return undefined
     return {
       id: browser.id,
       title: browser.title,
@@ -268,7 +323,9 @@ export class RemoteProjectRegistry {
     }
     this.save(next)
     this.data = next
-    return await this.browserView(updated)
+    const view = await this.browserView(updated)
+    if (view === undefined) throw new Error(`unknown remote project ${projectId}`)
+    return view
   }
 
   async delete(projectId: string): Promise<boolean> {
@@ -281,6 +338,8 @@ export class RemoteProjectRegistry {
     try {
       await this.removeWorkspace(projectId)
     } catch (error) {
+      // Native removal already committed; restoring its registration would resurrect it.
+      if (this.removedProjects.has(projectId)) throw error
       try {
         this.save(before)
         this.data = before
@@ -313,7 +372,16 @@ export class RemoteProjectRegistry {
     this.bindings.remove(projectId)
   }
 
-  private async browserView(record: RemoteProjectRecord): Promise<RemoteProjectBrowserView> {
+  private async browserView(record: RemoteProjectRecord): Promise<RemoteProjectBrowserView | undefined> {
+    if (this.removedProjects.has(record.id)) return undefined
+    const localPath = this.bindings.pathFor(record.id)
+    const existing = await this.workspaces.resolveByPath(localPath)
+    if (this.removedProjects.has(record.id)) return undefined
+    if (record.workspaceId !== undefined && record.workspaceId !== existing?.id) {
+      // Registry reads may briefly exclude a Workspace before a native deletion
+      // commits. Only the post-durability notification may remove its registration.
+      return undefined
+    }
     const binding = this.bindings.ensure({
       projectId: record.id,
       hostId: record.hostId,
@@ -321,10 +389,29 @@ export class RemoteProjectRegistry {
       title: record.title,
       createdAt: record.createdAt,
     })
-    const existing = await this.workspaces.resolveByPath(binding.localPath)
     const workspace = existing ?? await this.workspaces.create(binding.localPath, record.title)
+    this.workspaceProjects.set(String(workspace.id), record.id)
+    if (!this.workspaces.list().some(item => item.id === workspace.id)) {
+      return undefined
+    }
+    if (this.removedProjects.has(record.id)) return undefined
+    // Legacy records without a Workspace are materialized once, then retain its identity.
+    const current = this.get(record.id)
+    if (current !== undefined && current.workspaceId !== workspace.id) {
+      const next: StoreData = {
+        version: 1,
+        projects: this.data.projects.map(project => project.id === record.id
+          ? { ...project, workspaceId: String(workspace.id), defaultEnvironmentId: String(workspace.defaultEnvironmentId) } : project),
+      }
+      this.save(next)
+      this.data = next
+    }
     return {
-      ...record,
+      id: record.id,
+      title: record.title,
+      hostId: record.hostId,
+      remotePath: record.remotePath,
+      createdAt: record.createdAt,
       workspaceId: String(workspace.id),
       connectionState: this.hub.getHost(record.hostId)?.state ?? 'offline',
     }
