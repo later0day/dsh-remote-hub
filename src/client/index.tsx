@@ -6,12 +6,13 @@ import type {} from '@deepseek-ai/dsh-client-remote-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { WorkspacePickerInput } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { Config } from '../config.ts'
 import { en, zh, type RemoteHostsLocaleKey } from './locales.ts'
 import { RemoteHostsController } from './remoteHostsController.ts'
 import { createRemoteProject, listRemoteProjects } from './remoteProjectsClient.ts'
-import { RemoteHostsHome } from './RemoteHostsHome.tsx'
+import { WorkspaceProjectPicker, type WorkspaceProjectPickerInjected } from './WorkspaceProjectPicker.tsx'
 import { RemoteHostsSection, type RemoteHostsInjected } from './RemoteHostsSection.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -21,8 +22,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
-/** Browser services consumed by the settings and home extensions. */
-export const inject = ['slots', 'locale', 'uiWorkspace']
+/** Browser services consumed by settings and project navigation. */
+export const inject = ['slots', 'locale', 'workspaces']
 
 const MAX_TIMER_MS = 2_147_483_647
 
@@ -31,7 +32,7 @@ function timerMilliseconds(seconds: number | undefined, fallback: number): numbe
 }
 
 /**
- * Register localized remote hosts below the built-in Remote connection content.
+ * Register localized host settings and native remote-project navigation.
  * @param ctx - Browser context providing settings slots and locale dictionaries.
  */
 export function apply(ctx: Context, config: SyncedConfig<Config>): void {
@@ -53,22 +54,19 @@ export function apply(ctx: Context, config: SyncedConfig<Config>): void {
     locale: 'remoteHosts',
     inject: () => face,
   }, RemoteHostsSection))
-  ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
-    name: 'conversation.hero.frame',
-    id: 'dsh-remote-hub-home',
-    order: 100,
+  const directoryAvailable = {
+    getSnapshot: () => ctx.slots.entriesOfSlot('conversation.hero.workspace.directoryFlow').length > 0,
+    subscribe: (listener: () => void) => ctx.slots.subscribe('conversation.hero.workspace.directoryFlow', listener),
+  }
+  ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({
+    name: 'conversation.hero.workspace',
+    priority: -100,
     locale: 'remoteHosts',
-    inject: () => ({
-      hooks: { remoteHosts: controller.source },
+    inject: (): WorkspaceProjectPickerInjected => ({
+      hooks: { remoteHosts: controller.source, directoryAvailable },
       listRemoteProjects,
       createRemoteProject,
-      openWorkspace: async (workspaceId: string, agentPreset?: string) => {
-        await ctx.uiWorkspace.openWorkspace(
-          workspaceId as Parameters<WorkspacePickerInput['onPick']>[0],
-          undefined,
-          agentPreset === undefined ? undefined : { agentPreset },
-        )
-      },
+      createWorkspace: path => ctx.workspaces.create({ path }),
     }),
-  }, RemoteHostsHome))
+  }, WorkspaceProjectPicker))
 }

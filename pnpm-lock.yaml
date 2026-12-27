@@ -27,6 +27,9 @@ importers:
       '@deepseek-ai/dsh-api-terminal-controller':
         specifier: link:../../deepseek-harness/packages/api/terminal-controller
         version: link:../../deepseek-harness/packages/api/terminal-controller
+      '@deepseek-ai/dsh-api-workspace-controller':
+        specifier: link:../../deepseek-harness/packages/api/workspace-controller
+        version: link:../../deepseek-harness/packages/api/workspace-controller
       '@deepseek-ai/dsh-api-workspace-files':
         specifier: link:../../deepseek-harness/packages/api/workspace-files
         version: link:../../deepseek-harness/packages/api/workspace-files
@@ -54,6 +57,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-workspace':
         specifier: link:../../deepseek-harness/packages/client/ui-workspace
         version: link:../../deepseek-harness/packages/client/ui-workspace
+      '@deepseek-ai/dsh-host-directory-picker-auto':
+        specifier: link:../../deepseek-harness/packages/host/directory-picker-auto
+        version: link:../../deepseek-harness/packages/host/directory-picker-auto
       '@deepseek-ai/dsh-host-webserver':
         specifier: link:../../deepseek-harness/packages/host/webserver
         version: link:../../deepseek-harness/packages/host/webserver
