@@ -19,71 +19,71 @@ importers:
         version: 4.6.7
     devDependencies:
       '@deepseek-ai/cordis':
-        specifier: link:../../deepseek-harness/vendor/cordis
-        version: link:../../deepseek-harness/vendor/cordis
+        specifier: link:../deepseek-harness/vendor/cordis
+        version: link:../deepseek-harness/vendor/cordis
       '@deepseek-ai/dsh-agent':
-        specifier: link:../../deepseek-harness/packages/core/agent
-        version: link:../../deepseek-harness/packages/core/agent
+        specifier: link:../deepseek-harness/packages/core/agent
+        version: link:../deepseek-harness/packages/core/agent
       '@deepseek-ai/dsh-api-terminal-controller':
-        specifier: link:../../deepseek-harness/packages/api/terminal-controller
-        version: link:../../deepseek-harness/packages/api/terminal-controller
+        specifier: link:../deepseek-harness/packages/api/terminal-controller
+        version: link:../deepseek-harness/packages/api/terminal-controller
       '@deepseek-ai/dsh-api-workspace-controller':
-        specifier: link:../../deepseek-harness/packages/api/workspace-controller
-        version: link:../../deepseek-harness/packages/api/workspace-controller
+        specifier: link:../deepseek-harness/packages/api/workspace-controller
+        version: link:../deepseek-harness/packages/api/workspace-controller
       '@deepseek-ai/dsh-api-workspace-files':
-        specifier: link:../../deepseek-harness/packages/api/workspace-files
-        version: link:../../deepseek-harness/packages/api/workspace-files
+        specifier: link:../deepseek-harness/packages/api/workspace-files
+        version: link:../deepseek-harness/packages/api/workspace-files
       '@deepseek-ai/dsh-client-config':
-        specifier: link:../../deepseek-harness/packages/client/config
-        version: link:../../deepseek-harness/packages/client/config
+        specifier: link:../deepseek-harness/packages/client/config
+        version: link:../deepseek-harness/packages/client/config
       '@deepseek-ai/dsh-client-locale':
-        specifier: link:../../deepseek-harness/packages/client/locale
-        version: link:../../deepseek-harness/packages/client/locale
+        specifier: link:../deepseek-harness/packages/client/locale
+        version: link:../deepseek-harness/packages/client/locale
       '@deepseek-ai/dsh-client-remote-connection':
-        specifier: link:../../deepseek-harness/packages/client/remote-connection
-        version: link:../../deepseek-harness/packages/client/remote-connection
+        specifier: link:../deepseek-harness/packages/client/remote-connection
+        version: link:../deepseek-harness/packages/client/remote-connection
       '@deepseek-ai/dsh-client-ui-conversation':
-        specifier: link:../../deepseek-harness/packages/client/ui-conversation
-        version: link:../../deepseek-harness/packages/client/ui-conversation
+        specifier: link:../deepseek-harness/packages/client/ui-conversation
+        version: link:../deepseek-harness/packages/client/ui-conversation
       '@deepseek-ai/dsh-client-ui-primitives':
-        specifier: link:../../deepseek-harness/packages/client/ui-primitives
-        version: link:../../deepseek-harness/packages/client/ui-primitives
+        specifier: link:../deepseek-harness/packages/client/ui-primitives
+        version: link:../deepseek-harness/packages/client/ui-primitives
       '@deepseek-ai/dsh-client-ui-renderer':
-        specifier: link:../../deepseek-harness/packages/client/ui-renderer
-        version: link:../../deepseek-harness/packages/client/ui-renderer
+        specifier: link:../deepseek-harness/packages/client/ui-renderer
+        version: link:../deepseek-harness/packages/client/ui-renderer
       '@deepseek-ai/dsh-client-ui-slots':
-        specifier: link:../../deepseek-harness/packages/client/ui-slots
-        version: link:../../deepseek-harness/packages/client/ui-slots
+        specifier: link:../deepseek-harness/packages/client/ui-slots
+        version: link:../deepseek-harness/packages/client/ui-slots
       '@deepseek-ai/dsh-client-ui-workspace':
-        specifier: link:../../deepseek-harness/packages/client/ui-workspace
-        version: link:../../deepseek-harness/packages/client/ui-workspace
+        specifier: link:../deepseek-harness/packages/client/ui-workspace
+        version: link:../deepseek-harness/packages/client/ui-workspace
       '@deepseek-ai/dsh-host-directory-picker-auto':
-        specifier: link:../../deepseek-harness/packages/host/directory-picker-auto
-        version: link:../../deepseek-harness/packages/host/directory-picker-auto
+        specifier: link:../deepseek-harness/packages/host/directory-picker-auto
+        version: link:../deepseek-harness/packages/host/directory-picker-auto
       '@deepseek-ai/dsh-host-webserver':
-        specifier: link:../../deepseek-harness/packages/host/webserver
-        version: link:../../deepseek-harness/packages/host/webserver
+        specifier: link:../deepseek-harness/packages/host/webserver
+        version: link:../deepseek-harness/packages/host/webserver
       '@deepseek-ai/dsh-scope':
-        specifier: link:../../deepseek-harness/packages/core/scope
-        version: link:../../deepseek-harness/packages/core/scope
+        specifier: link:../deepseek-harness/packages/core/scope
+        version: link:../deepseek-harness/packages/core/scope
       '@deepseek-ai/dsh-subprocess':
-        specifier: link:../../deepseek-harness/packages/subprocess/subprocess
-        version: link:../../deepseek-harness/packages/subprocess/subprocess
+        specifier: link:../deepseek-harness/packages/subprocess/subprocess
+        version: link:../deepseek-harness/packages/subprocess/subprocess
       '@deepseek-ai/dsh-tools':
-        specifier: link:../../deepseek-harness/packages/core/tools
-        version: link:../../deepseek-harness/packages/core/tools
+        specifier: link:../deepseek-harness/packages/core/tools
+        version: link:../deepseek-harness/packages/core/tools
       '@deepseek-ai/dsh-typert-protocol':
-        specifier: link:../../deepseek-harness/packages/typert/protocol
-        version: link:../../deepseek-harness/packages/typert/protocol
+        specifier: link:../deepseek-harness/packages/typert/protocol
+        version: link:../deepseek-harness/packages/typert/protocol
       '@deepseek-ai/dsh-typert-registry':
-        specifier: link:../../deepseek-harness/packages/typert/registry
-        version: link:../../deepseek-harness/packages/typert/registry
+        specifier: link:../deepseek-harness/packages/typert/registry
+        version: link:../deepseek-harness/packages/typert/registry
       '@deepseek-ai/dsh-working-directory':
-        specifier: link:../../deepseek-harness/packages/session/working-directory
-        version: link:../../deepseek-harness/packages/session/working-directory
+        specifier: link:../deepseek-harness/packages/session/working-directory
+        version: link:../deepseek-harness/packages/session/working-directory
       '@deepseek-ai/dsh-workspace':
-        specifier: link:../../deepseek-harness/packages/workspace/workspace
-        version: link:../../deepseek-harness/packages/workspace/workspace
+        specifier: link:../deepseek-harness/packages/workspace/workspace
+        version: link:../deepseek-harness/packages/workspace/workspace
       '@modelcontextprotocol/client':
         specifier: 2.2.0
         version: 2.2.0
